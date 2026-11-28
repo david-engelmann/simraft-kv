@@ -2,6 +2,11 @@ name: Verify published packages
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Published release version to verify"
+        required: true
+        default: "0.2.3"
   schedule:
     - cron: "29 6 * * 1"
 
@@ -10,17 +15,20 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The fallback restates the workflow_dispatch input default above, since
+  # scheduled runs carry no inputs. Keep the two in step at a release bump.
+  SIMRAFT_VERSION: ${{ inputs.version || '0.2.3' }}
 
 jobs:
   scratch-project:
-    name: Crates.io library smoke (0.2.3)
+    name: Crates.io library smoke
     runs-on: ubuntu-latest
     steps:
       - name: Install pinned toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
         with:
           toolchain: "1.100.0"
-      - name: Build and run scratch crate against crates.io 0.2.3
+      - name: Build and run scratch crate against crates.io
         shell: bash
         run: |
           set -euo pipefail
@@ -28,7 +36,7 @@ jobs:
           rm -rf "$scratch"
           cargo new --bin "$scratch"
           cd "$scratch"
-          cargo add simraft-core@=0.2.3 simraft-kv@=0.2.3 simraft-wire@=0.2.3
+          cargo add "simraft-core@=$SIMRAFT_VERSION" "simraft-kv@=$SIMRAFT_VERSION" "simraft-wire@=$SIMRAFT_VERSION"
           cat > src/main.rs <<'RS'
           use std::collections::VecDeque;
 
@@ -123,35 +131,35 @@ jobs:
           cargo run --release
 
   install-cli:
-    name: Crates.io CLI install (0.2.3)
+    name: Crates.io CLI install
     runs-on: ubuntu-latest
     steps:
       - name: Install pinned toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
         with:
           toolchain: "1.100.0"
-      - name: Install simraft-sim and simraft-node 0.2.3 and run chaos smoke
+      - name: Install simraft-sim and simraft-node and run chaos smoke
         shell: bash
         run: |
           set -euo pipefail
           install_root="$RUNNER_TEMP/simraft-install"
           rm -rf "$install_root"
-          cargo install simraft-sim simraft-node --version 0.2.3 --locked --root "$install_root"
-          "$install_root/bin/simraft-sim" --version | grep -F "0.2.3"
-          "$install_root/bin/simraft-node" --version | grep -F "0.2.3"
+          cargo install simraft-sim simraft-node --version "$SIMRAFT_VERSION" --locked --root "$install_root"
+          "$install_root/bin/simraft-sim" --version | grep -F "$SIMRAFT_VERSION"
+          "$install_root/bin/simraft-node" --version | grep -F "$SIMRAFT_VERSION"
           out="$("$install_root/bin/simraft-sim" --seed 912 --seeds 1 --chaos --json)"
           echo "$out"
           python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["passed"] is True and d["verdict"] == "linearizable", d' "$out"
 
   install-pypi:
-    name: PyPI install and SDK smoke (0.2.3)
+    name: PyPI install and SDK smoke
     runs-on: ubuntu-latest
     steps:
       - name: Set up Python 3.12
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - name: Install simraft-kv==0.2.3 from PyPI and verify SDK
+      - name: Install simraft-kv from PyPI and verify SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -159,13 +167,14 @@ jobs:
           rm -rf "$venv"
           python -m venv "$venv"
           "$venv/bin/python" -m pip install --upgrade pip
-          "$venv/bin/python" -m pip install "simraft-kv==0.2.3"
+          "$venv/bin/python" -m pip install "simraft-kv==$SIMRAFT_VERSION"
           "$venv/bin/python" - <<'PY'
+          import os
           import struct
           import simraft_kv
 
-          assert simraft_kv.__version__ == "0.2.3", simraft_kv.__version__
-          assert simraft_kv.version() == "0.2.3"
+          assert simraft_kv.__version__ == os.environ["SIMRAFT_VERSION"], simraft_kv.__version__
+          assert simraft_kv.version() == os.environ["SIMRAFT_VERSION"]
 
           summary = simraft_kv.simulate(seed=912, seeds=2, chaos=True)
           assert summary.all_passed, summary
@@ -185,5 +194,5 @@ jobs:
           redir = simraft_kv.decode_client_response(redir_body)
           assert redir.status == "redirect"
           assert redir.leader_hint == "127.0.0.1:7002"
-          print("install-pypi ok: simraft-kv==0.2.3 verified")
+          print("install-pypi ok: simraft-kv==" + os.environ["SIMRAFT_VERSION"] + " verified")
           PY
