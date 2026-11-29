@@ -4,6 +4,32 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.2.4] - 2026-11-28
+
+### Fixed
+
+- README quickstart cluster commands repaired to the shipped
+  `simraft-node serve` shape (`--member id@host:port` in place of the
+  removed `--listen`, `--client-listen`, and `--peer` flags), the
+  client and Python examples pointed at the member ports, and the
+  stated Python floor corrected to 3.10+.
+
+### Changed
+
+- Public roadmap wording scrubbed of internal programme framing.
+- All GitHub Actions workflow actions pinned to commit SHAs with
+  version comments, at parity with the verirun hardening pass.
+- `verify-published` workflow parameterized by a release version
+  input (scheduled runs fall back to the input default), replacing
+  thirteen hardcoded version strings.
+
+### Added
+
+- `install.ps1` Windows installer at parity with `install.sh`:
+  SHA256SUMS fetched first and every selected archive verified
+  before extraction, with `-Version`, `-InstallDir`, `-Bin`, and
+  `-BaseUrl` parameters and the same environment fallbacks.
+
 ## [0.2.3] - 2026-11-27
 
 ### Added
