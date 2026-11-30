@@ -131,6 +131,16 @@ simraft-node client --server 127.0.0.1:7002 get config/epoch   # follower redire
 simraft-node client --server 127.0.0.1:7003 delete config/epoch
 ```
 
+The three client calls print this output.
+
+```text
+ok
+7
+ok
+```
+
+Each `serve` process feeds its core one tick every 50 wall-clock milliseconds by default. Pass `--tick-ms <N>` to `serve` to change that interval. Running the same block with `--tick-ms 20` added to all three `serve` lines prints the same output.
+
 ### Drive both from Python (`simraft_kv`)
 
 ```python
