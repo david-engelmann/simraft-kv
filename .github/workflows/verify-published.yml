@@ -196,3 +196,47 @@ jobs:
           assert redir.leader_hint == "127.0.0.1:7002"
           print("install-pypi ok: simraft-kv==" + os.environ["SIMRAFT_VERSION"] + " verified")
           PY
+  quickstart-cluster:
+    name: Documented quickstart (three-node cluster)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install pinned toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+        with:
+          toolchain: "1.100.0"
+      - name: Install simraft-node and run the documented cluster quickstart
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_root="$RUNNER_TEMP/simraft-quickstart-install"
+          rm -rf "$install_root"
+          cargo install simraft-node --version "$SIMRAFT_VERSION" --locked --root "$install_root"
+          bin="$install_root/bin/simraft-node"
+          work="$RUNNER_TEMP/simraft-quickstart"
+          rm -rf "$work"
+          mkdir -p "$work"
+          cleanup() { pkill -x simraft-node || true; }
+          trap cleanup EXIT
+          "$bin" serve --id 1 --data-dir "$work/sr-1" \
+            --member 1@127.0.0.1:7001 --member 2@127.0.0.1:7002 --member 3@127.0.0.1:7003 \
+            >"$work/n1.log" 2>&1 &
+          "$bin" serve --id 2 --data-dir "$work/sr-2" \
+            --member 1@127.0.0.1:7001 --member 2@127.0.0.1:7002 --member 3@127.0.0.1:7003 \
+            >"$work/n2.log" 2>&1 &
+          "$bin" serve --id 3 --data-dir "$work/sr-3" \
+            --member 1@127.0.0.1:7001 --member 2@127.0.0.1:7002 --member 3@127.0.0.1:7003 \
+            >"$work/n3.log" 2>&1 &
+          put_res="$("$bin" client --server 127.0.0.1:7001 put config/epoch 7)"
+          [ "$put_res" = "ok" ] || { echo "expected put ok, got: $put_res"; cat "$work"/n*.log; exit 1; }
+          get_res="$("$bin" client --server 127.0.0.1:7002 get config/epoch)"
+          [ "$get_res" = "7" ] || { echo "expected get 7, got: $get_res"; cat "$work"/n*.log; exit 1; }
+          del_res="$("$bin" client --server 127.0.0.1:7003 delete config/epoch)"
+          [ "$del_res" = "ok" ] || { echo "expected delete ok, got: $del_res"; cat "$work"/n*.log; exit 1; }
+          if "$bin" client --server 127.0.0.1:7001 get config/epoch >/dev/null 2>&1; then
+            echo "expected exit 1 for the deleted key, got success"
+            exit 1
+          else
+            rc=$?
+            [ "$rc" -eq 1 ] || { echo "expected exit 1 for the deleted key, got $rc"; exit 1; }
+          fi
+          echo "quickstart-cluster ok: documented three-node quickstart verified against simraft-node $SIMRAFT_VERSION from crates.io"
