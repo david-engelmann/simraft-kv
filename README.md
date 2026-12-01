@@ -28,6 +28,38 @@
 
 `simraft-kv` keeps consensus state transitions strictly separate from sockets, files, threads, and clocks. Every state transition in `simraft-core` is a pure function `Node::step(&mut self, Event) -> Vec<Action>` over the Rust standard library (`#![forbid(unsafe_code)]`, zero external crates). That boundary lets one deterministic simulator (`simraft-sim`) step hostile five-node fault histories at thousands of virtual ticks per second on one thread while the production TCP daemon (`simraft-node`) runs the exact same core and `"SRKV"` wire codec across OS processes.
 
+## Run it from a clone
+
+```sh
+git clone https://github.com/david-engelmann/simraft-kv.git
+cd simraft-kv
+cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 912 --seeds 3 --chaos
+```
+
+This prints one line per seed.
+
+```text
+seed=912 completed=true converged=true leader_converged=true ticks=9292 verdict=Linearizable digest=c8a282578b8f0c97569595cff000063cfa6dfd8f23fc41c6be10f4994bde7095 passed=true
+seed=913 completed=true converged=true leader_converged=true ticks=8004 verdict=Linearizable digest=54350426b66c3750463e26e0c01d215312c66682ad904969d4ee30b874ff4a5f passed=true
+seed=914 completed=true converged=true leader_converged=true ticks=8008 verdict=Linearizable digest=e79d0ee9e8fb2b5048f0c063b9e6c6b45af22e0fe9b9e9c74c7ef3178512f556 passed=true
+```
+
+Each line is one seeded three-node run under the chaos fault profile. `passed=true` means the run completed, every node converged on one log, state and stable leader, no safety oracle fired, and the recorded client history checked linearizable. Running the same seed again prints the same `digest`.
+
+## Scope
+
+| In scope | Out of scope |
+| --- | --- |
+| Leader election with Pre-Vote and leader recency checks | Byzantine fault tolerance |
+| Log replication with fast conflict backup and Figure 8 commitment | Joint consensus membership changes (one server at a time only) |
+| Clock-free linearizable reads through `ReadIndex` | Clock-bound leader leases and stale reads |
+| Client session deduplication on `(client_id, seq)` | Built-in TLS or peer authentication (run behind a tunnel or mesh) |
+| Snapshots with chunked `InstallSnapshot` transfer | A multi-threaded consensus core |
+| Seeded chaos simulation with per-event safety oracles and a linearizability check | |
+| A durable TCP node server and client CLI, plus a Python SDK | |
+
+The full statement lives in [`docs/ARCHITECTURE.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/ARCHITECTURE.md).
+
 ---
 
 ## One Pure State Machine, Two Drivers
@@ -66,7 +98,7 @@ for action in node.step(Event::Tick { now: Tick(320) }) {
 }
 ```
 
-See [`simraft-core/examples/embed.rs`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-core/examples/embed.rs) (`cargo run -p simraft-core --example embed`) for a self-contained three-node driver in ~120 lines of Rust.
+See [`simraft-core/examples/embed.rs`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-core/examples/embed.rs) (`cargo run -p simraft-core --example embed`) for a self-contained three-node driver in one Rust file.
 
 ---
 
@@ -180,8 +212,19 @@ All wire and disk records use fixed little-endian headers, a `16 MiB` defensive 
 | [`simraft-node`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-node/README.md) | `clap`, `crc32fast` | Durable `"SRHS"` / `"SRLG"` / `"SRSS"` `FileStore`, TCP peer & client daemon, and `client` / `completions` CLI. |
 | [`simraft-sim`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-sim/README.md) | `clap`, `crc32fast`, `sha2` | Deterministic virtual-clock harness, `--chaos` fault injector, `S-01..S-05` oracles, and Wing & Gong checker. |
 
-- **Specifications & Traceability:** [Published Documentation Book](https://david-engelmann.github.io/simraft-kv/) · [`docs/ARCHITECTURE.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/ARCHITECTURE.md) · [`docs/INVARIANTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/INVARIANTS.md)
-- **Comparisons, Examples & Policies:** [`docs/COMPARISON.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/COMPARISON.md) · [`docs/FAQ.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/FAQ.md) · [`examples/`](https://github.com/david-engelmann/simraft-kv/tree/main/examples) · [`fuzz/`](https://github.com/david-engelmann/simraft-kv/tree/main/fuzz) · [`AGENTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/AGENTS.md) · [`SECURITY.md`](https://github.com/david-engelmann/simraft-kv/blob/main/SECURITY.md)
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [Documentation book](https://david-engelmann.github.io/simraft-kv/) | Quickstart, CLI and Python guides, rendered from `book/` |
+| [`docs/ARCHITECTURE.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/ARCHITECTURE.md) | Roles, state transitions, byte layouts, the chaos model, and scope |
+| [`docs/INVARIANTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/INVARIANTS.md) | Every invariant ID and the oracle, test or benchmark that enforces it |
+| [`docs/COMPARISON.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/COMPARISON.md) | How the design compares with `raft-rs`, `openraft`, `etcd/raft` and simulation-tested systems |
+| [`docs/FAQ.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/FAQ.md) | Durability watermarks, `ReadIndex`, session deduplication, TLS |
+| [`docs/README.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/README.md) | The full documentation index, including every crate README |
+| [`examples/`](https://github.com/david-engelmann/simraft-kv/tree/main/examples) | Runnable chaos sweep, trace replay, cluster and embedding examples |
+| [`fuzz/`](https://github.com/david-engelmann/simraft-kv/tree/main/fuzz) | Fuzz targets |
+| [`AGENTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/AGENTS.md) · [`SECURITY.md`](https://github.com/david-engelmann/simraft-kv/blob/main/SECURITY.md) | Agent integration guide and security policy |
 
 ## License
 
