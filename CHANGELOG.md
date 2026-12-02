@@ -4,6 +4,29 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.2.5] - 2026-12-02
+
+### Added
+
+- `verify-published` now runs the documented three-node cluster
+  quickstart against the published `simraft-node` binary on every
+  verification, in addition to the library, CLI, and SDK smokes.
+
+### Fixed
+
+- Lockfile repaired after `sha2` 0.11.2 was yanked from crates.io:
+  the workspace lock now pins 0.11.3, restoring the supply-chain
+  audit gate.
+
+### Changed
+
+- README rewritten around a run-from-a-clone walkthrough with
+  real output, a scope table, and a documentation index.
+- Duplicate diagram files dropped from `docs/media`; the kept
+  diagrams are the ones the documentation references.
+- The README quickstart now documents the optional
+  `serve --tick-ms` flag.
+
 ## [0.2.4] - 2026-11-28
 
 ### Fixed
