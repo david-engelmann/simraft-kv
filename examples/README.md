@@ -52,7 +52,16 @@ The three JSON lines carry the same seeds, digests and verdicts as the README's 
 ```sh
 # Full 3-node localhost TCP cluster walkthrough with automatic trap cleanup
 sh examples/cluster_quickstart.sh --live-tcp
+```
 
+Captured output of `--live-tcp`, after the same sim only lines as above. The ports are picked fresh on every run.
+
+```text
+[quickstart] booting 3-node cluster at 127.0.0.1:64436, 127.0.0.1:64437, 127.0.0.1:64438
+[quickstart] live 3-node TCP put/get/delete verified cleanly
+```
+
+```sh
 # Single-file Rust sans-I/O embedding example
 cargo run -p simraft-core --example embed --locked
 ```
@@ -64,3 +73,37 @@ embed: n3 leads at term 1
 embed: wrote color=blue and read it back on all three nodes
 embed: leader stats role=Leader term=1 leader=n3 commit=2 applied=2 last_log=2 snapshot_base=0 peers=2
 ```
+
+## Replay one seed with its trace
+
+Every run is decided by its seed, so one seed with `--trace` prints the same summary line and the same event list every time.
+
+```sh
+cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 912 --seeds 1 --chaos --json --trace
+```
+
+Captured output.
+
+```text
+{"seed":912,"completed":true,"converged":true,"leader_converged":true,"ticks":9292,"verdict":"linearizable","digest":"c8a282578b8f0c97569595cff000063cfa6dfd8f23fc41c6be10f4994bde7095","passed":true}
+tick=201 crash n2
+tick=354 clock_jump 397
+tick=751 restart n2
+tick=793 leader n1 term 1
+tick=826 crash n1
+tick=968 restart n1
+tick=1021 crash n2
+tick=1059 clock_jump 1832
+tick=2891 frame_corrupted n1->n3
+tick=2891 restart n2
+tick=2905 leader n3 term 2
+tick=3066 crash n3
+tick=3250 restart n3
+tick=3280 crash n2
+tick=3414 clock_jump 1878
+tick=5292 healing begins
+tick=5292 restart n2
+tick=5298 leader n3 term 3
+```
+
+Each line after the summary is one cluster event at its virtual tick. Two runs of this command produce byte identical output, as [docs/DESIGN-NOTES.md](../docs/DESIGN-NOTES.md) shows with a SHA-256 of each.

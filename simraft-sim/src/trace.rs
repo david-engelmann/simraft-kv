@@ -56,6 +56,17 @@ impl Trace {
 }
 
 /// The lowercase hex SHA-256 of `bytes`.
+///
+/// # Example
+///
+/// ```
+/// use simraft_sim::digest_hex;
+///
+/// assert_eq!(
+///     digest_hex(b"abc"),
+///     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+/// );
+/// ```
 #[must_use]
 pub fn digest_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
