@@ -15,6 +15,25 @@
 //! `"SRKV/frame/v1"` prepended to the CRC input.
 //!
 //! This crate forbids unsafe code.
+//!
+//! # Example
+//!
+//! ```
+//! use simraft_core::{LogIndex, Message, NodeId, Term};
+//! use simraft_wire::{decode_frame, encode_frame, frame_len};
+//!
+//! let msg = Message::RequestPreVote {
+//!     term: Term(2),
+//!     last_log_index: LogIndex(5),
+//!     last_log_term: Term(1),
+//! };
+//! let bytes = encode_frame(NodeId(1), NodeId(2), &msg)?;
+//! assert_eq!(frame_len(&bytes), Some(bytes.len()));
+//!
+//! let (from, to, decoded) = decode_frame(&bytes)?;
+//! assert_eq!((from, to, decoded), (NodeId(1), NodeId(2), msg));
+//! # Ok::<(), simraft_wire::WireError>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

@@ -26,7 +26,7 @@ local directory holding the release layout also works, which makes
 the script testable offline.
 
 .EXAMPLE
-./install.ps1 -Version v0.2.3 -InstallDir "$HOME/.local/bin"
+./install.ps1 -Version v0.2.6 -InstallDir "$HOME/.local/bin"
 
 .NOTES
 Environment fallbacks: SIMRAFT_VERSION, INSTALL_DIR, and

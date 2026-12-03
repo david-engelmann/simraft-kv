@@ -16,6 +16,24 @@
 //! membership changes.
 //!
 //! This crate depends only on `std` and forbids unsafe code.
+//!
+//! # Example
+//!
+//! ```
+//! use simraft_core::{Action, ClusterConfig, Config, Event, LogIndex, Node, NodeId, Role};
+//!
+//! // A lone voter elects itself Leader on election timeout, while withholding
+//! // commitment until PersistHardState and PersistEntries are acknowledged (T-02, R-06).
+//! let cluster = ClusterConfig::new([NodeId(1)], [])?;
+//! let mut node = Node::new(NodeId(1), Config::default(), cluster, 42)?;
+//! assert_eq!(node.role(), Role::Follower);
+//!
+//! let actions = node.step(Event::Tick { now: 1_000_000 });
+//! assert_eq!(node.role(), Role::Leader);
+//! assert_eq!(node.commit_index(), LogIndex::ZERO);
+//! assert!(actions.iter().any(|a| matches!(a, Action::PersistHardState { .. })));
+//! # Ok::<(), simraft_core::ConfigError>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

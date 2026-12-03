@@ -74,19 +74,19 @@ The full statement lives in [`docs/ARCHITECTURE.md`](https://github.com/david-en
 Embedding `simraft-core` requires no async runtime or trait hierarchy. Your driver owns transport, timers, and disk flushes, feeding `Event` values in and executing returned `Action` values in order:
 
 ```rust
-use simraft_core::{Action, ClusterConfig, Config, Event, Node, NodeId, PersistKind, Tick};
+use simraft_core::{Action, ClusterConfig, Config, Event, LogIndex, Node, NodeId, PersistKind};
 
-let voters = [NodeId(1), NodeId(2), NodeId(3)].into_iter().collect();
-let mut node = Node::new(NodeId(1), Config::default(), ClusterConfig::new(voters, Default::default())?)?;
+let cluster = ClusterConfig::new([NodeId(1), NodeId(2), NodeId(3)], [])?;
+let mut node = Node::new(NodeId(1), Config::default(), cluster, 42)?;
 
-for action in node.step(Event::Tick { now: Tick(320) }) {
+for action in node.step(Event::Tick { now: 320 }) {
     match action {
         Action::PersistHardState { current_term, voted_for } => {
             // fsync HardState to durable storage, then acknowledge:
             let _ = (current_term, voted_for);
             let _follow_up = node.step(Event::Persisted {
                 kind: PersistKind::HardState,
-                up_to_index: simraft_core::LogIndex(0),
+                up_to_index: LogIndex::ZERO,
             });
         }
         Action::PersistEntries { from_index, entries } => { /* fsync log batch, step Persisted */ let _ = (from_index, entries); }
@@ -128,6 +128,9 @@ See [`simraft-core/examples/embed.rs`](https://github.com/david-engelmann/simraf
 ```sh
 # Prebuilt Linux / macOS binaries (simraft-node + simraft-sim) verified against SHA256SUMS
 curl -fsSL https://raw.githubusercontent.com/david-engelmann/simraft-kv/main/install.sh | sh
+
+# Prebuilt Windows archive in PowerShell, verified against SHA256SUMS
+irm https://raw.githubusercontent.com/david-engelmann/simraft-kv/main/install.ps1 | iex
 
 # Python 3.10+ SDK + bundled binaries
 pip install simraft-kv
@@ -225,6 +228,14 @@ All wire and disk records use fixed little-endian headers, a `16 MiB` defensive 
 | [`examples/`](https://github.com/david-engelmann/simraft-kv/tree/main/examples) | Runnable chaos sweep, trace replay, cluster and embedding examples |
 | [`fuzz/`](https://github.com/david-engelmann/simraft-kv/tree/main/fuzz) | Fuzz targets |
 | [`AGENTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/AGENTS.md) · [`SECURITY.md`](https://github.com/david-engelmann/simraft-kv/blob/main/SECURITY.md) | Agent integration guide and security policy |
+
+## Related projects
+
+Other open source repositories by the same author:
+
+- [chronicle-lob](https://github.com/david-engelmann/chronicle-lob) is a zero-allocation deterministic limit order book with a CRC32C write-ahead log and bounded-memory crash recovery.
+- [verirun](https://github.com/david-engelmann/verirun) is a hermetic task-DAG runner, crash-safe SHA-256 content-addressed store, and RFC 8785 Merkle manifest verifier.
+- [perishables](https://github.com/david-engelmann/perishables) is a zero-dependency point-in-time trust auditor for Open Knowledge Format bundles and seven analytics semantic layers.
 
 ## License
 

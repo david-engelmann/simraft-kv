@@ -6,7 +6,7 @@ on:
       version:
         description: "Published release version to verify"
         required: true
-        default: "0.2.5"
+        default: "0.2.6"
   schedule:
     - cron: "29 6 * * 1"
 
@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   # The fallback restates the workflow_dispatch input default above, since
   # scheduled runs carry no inputs. Keep the two in step at a release bump.
-  SIMRAFT_VERSION: ${{ inputs.version || '0.2.5' }}
+  SIMRAFT_VERSION: ${{ inputs.version || '0.2.6' }}
 
 jobs:
   scratch-project:
@@ -156,7 +156,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install simraft-kv from PyPI and verify SDK
