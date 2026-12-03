@@ -7,6 +7,31 @@
 //! recorded client histories with a per-key Wing and Gong
 //! linearizability checker (docs/ARCHITECTURE.md section 12).
 //!
+//! # Example
+//!
+//! Run one seed through the harness and check its report. The seed
+//! alone decides the run, so two runs of seed 912 end with the same
+//! state digest.
+//!
+//! ```
+//! use simraft_sim::{Harness, SimConfig, Verdict};
+//!
+//! let config = SimConfig {
+//!     seed: 912,
+//!     ..SimConfig::default()
+//! };
+//! let first = Harness::new(config.clone()).run();
+//! let second = Harness::new(config).run();
+//!
+//! assert!(first.passed());
+//! assert_eq!(first.verdict, Verdict::Linearizable);
+//! assert_eq!(first.state_digest, second.state_digest);
+//! ```
+//!
+//! The `simraft-sim` binary runs the same harness from the command
+//! line. See `examples/README.md` in the repository for a sweep over
+//! many seeds and its captured output.
+//!
 //! This crate forbids unsafe code.
 
 #![forbid(unsafe_code)]
