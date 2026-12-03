@@ -23,7 +23,17 @@ cargo build --locked -p simraft-sim --bin simraft-sim -p simraft-node --bin simr
 ```sh
 # Offline Python chaos sweep, deterministic trace replay, and SRCL wire check
 python3 examples/chaos_sweep_and_replay.py
+```
 
+Captured output:
+
+```text
+[1/3] 10-seed chaos sweep passed (seeds 908..917, all linearizable)
+[2/3] deterministic replay verified for seed 912: ticks=9292 state_digest=c8a282578b8f0c97... trace_bytes=410 trace_sha256=75079794734be930...
+[3/3] SRCL v1 wire frames verified offline (put=53B, get=43B, delete=43B)
+```
+
+```sh
 # Deterministic CLI sweep + shell completions smoke check (no sockets needed)
 sh examples/cluster_quickstart.sh --sim-only
 
@@ -32,4 +42,12 @@ sh examples/cluster_quickstart.sh --live-tcp
 
 # Single-file Rust sans-I/O embedding example
 cargo run -p simraft-core --example embed --locked
+```
+
+Captured output of `embed`:
+
+```text
+embed: n3 leads at term 1
+embed: wrote color=blue and read it back on all three nodes
+embed: leader stats role=Leader term=1 leader=n3 commit=2 applied=2 last_log=2 snapshot_base=0 peers=2
 ```

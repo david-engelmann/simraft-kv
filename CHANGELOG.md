@@ -4,6 +4,29 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.2.6] - 2026-12-03
+
+### Added
+
+- Runnable crate-root `# Example` doctests on `simraft-core`,
+  `simraft-kv`, and `simraft-wire` for `docs.rs`, plus captured
+  standard output in `examples/README.md`, `install.ps1` usage in
+  `README.md`, and `Related projects` links.
+
+### Fixed
+
+- Lockfile repaired after `pin-project-lite` `0.2.17` was yanked from
+  crates.io (`0.2.19`) alongside `crc32fast` `1.5.6`, restoring the
+  `cargo-deny` supply-chain audit gate on `main`.
+- Repaired the `README.md` `Node::new` seed argument and `Tick` literal
+  in the `simraft-core` embedding snippet.
+
+### Changed
+
+- Updated SHA-pinned GitHub Actions (`taiki-e/install-action`
+  `v2.90.11`, `actions/setup-python` `v7.1.0`,
+  `actions/attest-build-provenance` `v4.2.2`).
+
 ## [0.2.5] - 2026-12-02
 
 ### Added
