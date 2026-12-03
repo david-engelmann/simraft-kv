@@ -28,7 +28,7 @@
 
 `simraft-kv` keeps consensus state transitions strictly separate from sockets, files, threads, and clocks. Every state transition in `simraft-core` is a pure function `Node::step(&mut self, Event) -> Vec<Action>` over the Rust standard library (`#![forbid(unsafe_code)]`, zero external crates). That boundary lets one deterministic simulator (`simraft-sim`) step hostile five-node fault histories at thousands of virtual ticks per second on one thread while the production TCP daemon (`simraft-node`) runs the exact same core and `"SRKV"` wire codec across OS processes.
 
-## Run it from a clone
+## A 30-second run from a clone
 
 ```sh
 git clone https://github.com/david-engelmann/simraft-kv.git
@@ -36,7 +36,7 @@ cd simraft-kv
 cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 912 --seeds 3 --chaos
 ```
 
-This prints one line per seed.
+The first build compiles the workspace, and the three seeds then finish in a few seconds. The run prints one line per seed.
 
 ```text
 seed=912 completed=true converged=true leader_converged=true ticks=9292 verdict=Linearizable digest=c8a282578b8f0c97569595cff000063cfa6dfd8f23fc41c6be10f4994bde7095 passed=true
@@ -44,7 +44,7 @@ seed=913 completed=true converged=true leader_converged=true ticks=8004 verdict=
 seed=914 completed=true converged=true leader_converged=true ticks=8008 verdict=Linearizable digest=e79d0ee9e8fb2b5048f0c063b9e6c6b45af22e0fe9b9e9c74c7ef3178512f556 passed=true
 ```
 
-Each line is one seeded three-node run under the chaos fault profile. `passed=true` means the run completed, every node converged on one log, state and stable leader, no safety oracle fired, and the recorded client history checked linearizable. Running the same seed again prints the same `digest`.
+Each line is one seeded three-node run under the chaos fault profile. `passed=true` means the run completed, every node converged on one log, state and stable leader, no safety oracle fired, and the recorded client history checked linearizable. Running the same seed again prints the same `digest`, so any failing seed replays exactly.
 
 ## Scope
 

@@ -36,7 +36,20 @@ Captured output:
 ```sh
 # Deterministic CLI sweep + shell completions smoke check (no sockets needed)
 sh examples/cluster_quickstart.sh --sim-only
+```
 
+Captured output of `--sim-only`, after its first line, which names the `simraft-sim` binary the script found:
+
+```text
+{"seed":912,"completed":true,"converged":true,"leader_converged":true,"ticks":9292,"verdict":"linearizable","digest":"c8a282578b8f0c97569595cff000063cfa6dfd8f23fc41c6be10f4994bde7095","passed":true}
+{"seed":913,"completed":true,"converged":true,"leader_converged":true,"ticks":8004,"verdict":"linearizable","digest":"54350426b66c3750463e26e0c01d215312c66682ad904969d4ee30b874ff4a5f","passed":true}
+{"seed":914,"completed":true,"converged":true,"leader_converged":true,"ticks":8008,"verdict":"linearizable","digest":"e79d0ee9e8fb2b5048f0c063b9e6c6b45af22e0fe9b9e9c74c7ef3178512f556","passed":true}
+[quickstart] verified deterministic chaos sweep and bash completions
+```
+
+The three JSON lines carry the same seeds, digests and verdicts as the README's 30-second run.
+
+```sh
 # Full 3-node localhost TCP cluster walkthrough with automatic trap cleanup
 sh examples/cluster_quickstart.sh --live-tcp
 
