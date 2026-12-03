@@ -10,6 +10,7 @@ Protocol specifications, invariant traceability, and crate guides for the `simra
 | [INVARIANTS.md](INVARIANTS.md) | Traceability matrix (`S-01..S-10`, `T-01..T-06`, `R-01..R-06`, `C-01..C-04`, `M-01..M-05`, `N-01..N-08`, `H-01..H-09`, `D-01..D-03`, `L-01..L-04`, `A-01..A-09`, `X-01..X-03`) naming every enforcing oracle, property test, and benchmark. |
 | [COMPARISON.md](COMPARISON.md) | Architectural comparison with `tikv/raft-rs`, `openraft`, `etcd/raft`, and FoundationDB / TigerBeetle simulation testing. |
 | [FAQ.md](FAQ.md) | Answers on durability watermarks (`Event::Persisted`), `ReadIndex` vs leases, session deduplication, and TLS deployment scope. |
+| [DESIGN-NOTES.md](DESIGN-NOTES.md) | The problem, the mechanism, and measured chaos sweep and replay results with the commands that reproduce them. |
 
 ## Crate, CLI, and Agent Guides
 
