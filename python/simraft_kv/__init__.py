@@ -35,7 +35,7 @@ __all__ = [
     "version",
 ]
 
-__version__ = "0.2.6"
+__version__ = "0.2.7"
 
 PathInput = str | os.PathLike[str]
 

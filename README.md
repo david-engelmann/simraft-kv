@@ -220,6 +220,7 @@ All wire and disk records use fixed little-endian headers, a `16 MiB` defensive 
 | Document | What it covers |
 | --- | --- |
 | [Documentation book](https://david-engelmann.github.io/simraft-kv/) | Quickstart, CLI and Python guides, rendered from `book/` |
+| [`docs/DESIGN-NOTES.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/DESIGN-NOTES.md) | The problem, the sans-I/O mechanism, and measured 100-seed chaos sweeps and byte-for-byte trace replays |
 | [`docs/ARCHITECTURE.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/ARCHITECTURE.md) | Roles, state transitions, byte layouts, the chaos model, and scope |
 | [`docs/INVARIANTS.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/INVARIANTS.md) | Every invariant ID and the oracle, test or benchmark that enforces it |
 | [`docs/COMPARISON.md`](https://github.com/david-engelmann/simraft-kv/blob/main/docs/COMPARISON.md) | How the design compares with `raft-rs`, `openraft`, `etcd/raft` and simulation-tested systems |

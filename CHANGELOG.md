@@ -4,6 +4,17 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.2.7] - 2026-12-08
+
+### Added
+
+- Added `docs/DESIGN-NOTES.md` covering the consensus testing problem, sans-I/O architecture, and measured 100-seed 3-node and 5-node chaos sweeps plus SHA-256 trace replay proofs, and published it in the mdBook handbook and `README.md`.
+- Added a runnable crate-root `# Example` doctest on `simraft-sim`, runnable doctests on `Rng::new` and `digest_hex`, and captured `--sim-only`, `--live-tcp`, and single-seed trace replay outputs in `examples/README.md`.
+
+### Fixed
+
+- Upgraded `serde_json` to `1.0.157` in `Cargo.lock` (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`) and pinned `taiki-e/install-action` to `v2.90.14`.
+
 ## [0.2.6] - 2026-12-03
 
 ### Added
