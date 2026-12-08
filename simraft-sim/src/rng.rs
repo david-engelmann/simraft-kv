@@ -22,6 +22,24 @@ const fn splitmix64(mut x: u64) -> u64 {
 
 impl Rng {
     /// Expand `seed` into the generator state through `SplitMix64`.
+    ///
+    /// # Example
+    ///
+    /// Two streams built from the same seed yield the same values,
+    /// which is what lets a seed replay a whole simulated run.
+    ///
+    /// ```
+    /// use simraft_sim::Rng;
+    ///
+    /// let mut a = Rng::new(912);
+    /// let mut b = Rng::new(912);
+    /// let mut c = Rng::new(913);
+    ///
+    /// let first: Vec<u64> = (0..4).map(|_| a.next_u64()).collect();
+    /// let again: Vec<u64> = (0..4).map(|_| b.next_u64()).collect();
+    /// assert_eq!(first, again);
+    /// assert_ne!(first[0], c.next_u64());
+    /// ```
     #[must_use]
     pub fn new(seed: u64) -> Self {
         let mut x = seed;
