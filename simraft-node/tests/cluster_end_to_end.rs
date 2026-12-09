@@ -373,3 +373,53 @@ fn cli_get_distinguishes_missing_key_from_ok_value() {
         .expect("run get after delete");
     assert_eq!(after_delete.status.code(), Some(1));
 }
+
+#[test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the cluster guard is the serialization lock and must live until the cluster is torn down at the end of the test"
+)]
+fn client_status_reports_leader_and_followers_without_redirect() {
+    let cluster = Cluster::start("status-op");
+    client_put(&cluster.addrs[0], "status-warm", "1").expect("warm write completes");
+
+    let mut saw_leader = 0usize;
+    let mut saw_follower = 0usize;
+    for (idx, addr) in cluster.addrs.iter().enumerate() {
+        let out = Command::new(BIN)
+            .args(["client", "--server", addr, "status", "--json"])
+            .output()
+            .expect("run status --json");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "status --json on {addr} must exit 0: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let body = String::from_utf8(out.stdout).expect("UTF-8 status JSON");
+        let expected_node = format!("\"node_id\":{}", idx + 1);
+        assert!(
+            body.contains(&expected_node),
+            "status must come from the contacted member ({addr}) without redirecting, got: {body}"
+        );
+        if body.contains("\"role\":\"Leader\"") {
+            saw_leader += 1;
+            assert!(
+                body.contains("\"peers\":[{"),
+                "leader status must list peer replication progress, got: {body}"
+            );
+        } else if body.contains("\"role\":\"Follower\"") {
+            saw_follower += 1;
+        }
+    }
+    assert_eq!(saw_leader, 1, "expected exactly one leader status report");
+    assert_eq!(saw_follower, 2, "expected two follower status reports");
+
+    let summary = Command::new(BIN)
+        .args(["client", "--server", &cluster.addrs[0], "status"])
+        .output()
+        .expect("run human status");
+    assert_eq!(summary.status.code(), Some(0));
+    let line = String::from_utf8_lossy(&summary.stdout);
+    assert!(line.contains("node=1 ") && line.contains("role="));
+}

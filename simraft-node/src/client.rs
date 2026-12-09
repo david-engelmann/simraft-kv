@@ -4,9 +4,10 @@
 //!
 //! A request is a length-prefixed SRCL message: a `u32` body
 //! length, then magic `"SRCL"`, version `u16` = 1, op `u8`
-//! (1 Put, 2 Get, 3 Delete), client id `u64`, sequence `u64`,
+//! (1 Put, 2 Get, 3 Delete, 4 Status), client id `u64`, sequence `u64`,
 //! key length `u32`, the key, and for Put a value length `u32`
-//! and the value. A response is a length-prefixed SRCL message:
+//! and the value. Status requests set `key_len = 0` and answer
+//! directly from the contacted node's `Node::stats` snapshot as JSON. A response is a length-prefixed SRCL message:
 //! magic, version, status `u8` (0 Ok, 1 Redirect, 2 Error),
 //! present `u8` (for a Get, 1 when a value exists), data length
 //! `u32`, and the data: the value for an Ok Get, the leader's
@@ -99,6 +100,7 @@ pub fn encode_request(client_id: ClientId, seq: u64, op: &ClientOp) -> Result<Ve
             .saturating_add(key.len())
             .saturating_add(value.len()),
         ClientOp::Get { key } | ClientOp::Delete { key } => 27_usize.saturating_add(key.len()),
+        ClientOp::Status => 27_usize,
     };
     if body_len > MAX_CLIENT_BODY_BYTES {
         return Err(bad(format!(
@@ -141,6 +143,12 @@ pub fn encode_request(client_id: ClientId, seq: u64, op: &ClientOp) -> Result<Ve
             body.extend_from_slice(&seq.to_le_bytes());
             body.extend_from_slice(&u32::try_from(key.len()).unwrap_or(u32::MAX).to_le_bytes());
             body.extend_from_slice(key);
+        }
+        ClientOp::Status => {
+            body.push(4);
+            body.extend_from_slice(&client_id.0.to_le_bytes());
+            body.extend_from_slice(&seq.to_le_bytes());
+            body.extend_from_slice(&0_u32.to_le_bytes());
         }
     }
     let mut out = Vec::with_capacity(4 + body.len());
@@ -228,6 +236,15 @@ pub fn decode_request(body: &[u8]) -> Result<(ClientId, u64, ClientOp), NodeErro
         }
         2 => ClientOp::Get { key },
         3 => ClientOp::Delete { key },
+        4 => {
+            if !key.is_empty() {
+                return Err(bad(format!(
+                    "status request must carry empty key, got {} bytes",
+                    key.len()
+                )));
+            }
+            ClientOp::Status
+        }
         found => {
             return Err(bad(format!("unknown client op byte {found}")));
         }
@@ -416,12 +433,18 @@ impl Client {
             self.next_seq = seq;
         }
         let deadline = Instant::now() + self.budget;
-        let mut target = self.leader_hint.unwrap_or(self.entry);
+        let mut target = if matches!(op, ClientOp::Status) {
+            self.entry
+        } else {
+            self.leader_hint.unwrap_or(self.entry)
+        };
         let mut last_detail: String;
         loop {
             match attempt(target, &request) {
                 Ok(ClientResponse::Ok(value)) => {
-                    self.leader_hint = Some(target);
+                    if !matches!(op, ClientOp::Status) {
+                        self.leader_hint = Some(target);
+                    }
                     return Ok(value);
                 }
                 Ok(ClientResponse::Redirect(Some(addr))) => {
@@ -478,6 +501,18 @@ impl Client {
     }
 }
 
+/// Query a cluster member's live operating state as UTF-8 JSON without
+/// redirecting to the leader.
+///
+/// # Errors
+/// Returns `NodeError::Unavailable` when the node cannot be reached or
+/// returns a malformed payload.
+pub fn query_status(server: SocketAddr) -> Result<String, NodeError> {
+    let raw = run_client(server, &ClientOp::Status)?
+        .ok_or_else(|| bad("status response carried no payload".to_string()))?;
+    String::from_utf8(raw).map_err(|e| bad(format!("status response was not UTF-8: {e}")))
+}
+
 /// Issue one standalone client operation against the member at
 /// `server`, allocating a fresh collision-free [`ClientId`] so
 /// rapid sequential `run_client` calls never collide on `(client_id,
@@ -519,6 +554,11 @@ mod tests {
             decode_response(&bytes[4..]).expect("the response decodes"),
             response
         );
+        let status_bytes =
+            encode_request(ClientId(0), 0, &ClientOp::Status).expect("status encodes");
+        let (_, _, decoded_status) =
+            decode_request(&status_bytes[4..]).expect("status request decodes");
+        assert_eq!(decoded_status, ClientOp::Status);
     }
 
     #[test]

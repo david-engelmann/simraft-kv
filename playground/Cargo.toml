@@ -1,0 +1,22 @@
+[package]
+name = "simraft-playground"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+simraft-sim = { path = "../simraft-sim", default-features = false }
+wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[workspace]
+members = ["."]
+
+[lints.clippy]
+all = "deny"
+pedantic = "deny"

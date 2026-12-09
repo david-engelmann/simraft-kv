@@ -7,6 +7,7 @@
 
 - [Quickstart](./quickstart.md)
 - [CLI, TCP Cluster, and Python SDK](./cli-and-python.md)
+- [Interactive Playground](./playground.md)
 
 # Design and Verification
 

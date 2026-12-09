@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>simraft-kv WASM Chaos & Linearizability Playground</title>
+<style>
+  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --ok: #34d399; --err: #f87171; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  input, select, button { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: #010409; color: var(--fg); }
+  button { background: #1f6feb; border-color: #388bfd; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .v { margin-top: 3px; font: 13px ui-monospace, Menlo, monospace; word-break: break-all; }
+  #svgHost svg { width: 100%; height: auto; display: block; }
+  pre { margin: 0; max-height: 260px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; background: #010409; padding: 12px; border-radius: 6px; border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <label>Seed <input id="seed" type="number" value="912" min="0" max="4294967295"></label>
+    <label>Nodes <input id="nodes" type="number" value="3" min="1" max="7"></label>
+    <label>Ticks <input id="ticks" type="number" value="8000" min="500" max="20000" step="500"></label>
+    <label>Faults <select id="chaos"><option value="1" selected>Chaos (--chaos)</option><option value="0">Clean (no faults)</option></select></label>
+    <button id="runBtn" type="button" disabled>Loading WASM...</button>
+  </div>
+  <div class="grid">
+    <div class="card"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
+    <div class="card"><div class="k">Convergence</div><div class="v" id="conv">-</div></div>
+    <div class="card"><div class="k">Operations</div><div class="v" id="ops">-</div></div>
+    <div class="card"><div class="k">SHA-256 Digest</div><div class="v" id="digest">-</div></div>
+  </div>
+  <div class="card" id="svgHost"></div>
+  <div class="card"><pre id="trace"></pre></div>
+</div>
+<script type="module">
+  import init, { run_chaos_sim } from "./pkg/simraft_playground.js";
+  const btn = document.getElementById("runBtn");
+  function runOnce() {
+    const seed = Number(document.getElementById("seed").value) >>> 0;
+    const nodes = Number(document.getElementById("nodes").value) >>> 0;
+    const ticks = Number(document.getElementById("ticks").value) >>> 0;
+    const chaos = document.getElementById("chaos").value === "1";
+    const res = JSON.parse(run_chaos_sim(seed, nodes, ticks, chaos));
+    const vEl = document.getElementById("verdict");
+    vEl.textContent = `${res.passed ? "PASS" : "FAIL"} (${res.verdict})`;
+    vEl.style.color = res.passed ? "var(--ok)" : "var(--err)";
+    document.getElementById("conv").textContent = `log=${res.converged} leader=${res.leader_converged} (${res.ticks}t)`;
+    document.getElementById("ops").textContent = `${res.ops_completed}/${res.ops_total} (max ${res.max_commit_latency_ticks}t)`;
+    document.getElementById("digest").textContent = res.digest;
+    document.getElementById("svgHost").innerHTML = res.svg;
+    document.getElementById("trace").textContent = res.trace;
+  }
+  init().then(() => {
+    btn.disabled = false;
+    btn.textContent = "Run Seed";
+    btn.addEventListener("click", runOnce);
+    runOnce();
+  }).catch((err) => {
+    btn.textContent = "WASM unavailable";
+    document.getElementById("trace").textContent = String(err);
+  });
+</script>
+</body>
+</html>

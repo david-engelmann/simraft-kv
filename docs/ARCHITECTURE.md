@@ -326,6 +326,10 @@ key-value pairs, ascending client session entries, and a trailing
 | `"SRKV/log/v1"` | CRC-32 | Durable log record integrity |
 | `"SRKV/snap/v1"` | CRC-32 | `simraft-node` snapshot file envelope |
 
+### 7.6 Client protocol (`"SRCL"` v1)
+
+Client connections open with a `u32` little-endian length prefix followed by `"SRCL"`, version `u16 = 1`, `op: u8`, `client_id: u64`, `seq: u64`, `key_len: u32`, `key`, and for `Put` a `value_len: u32` and `value`. Operations `1` (`Put`), `2` (`Get`), and `3` (`Delete`) route through Raft (with followers returning `Redirect(leader_addr)`). Operation `4` (`Status`, with `key_len = 0`) queries the contacted member's live `Node::stats` directly without redirecting so tooling and live drills can inspect followers and leaders independently (`A-10`).
+
 ## 8. Clock-free linearizable reads (`ReadIndex`)
 
 `ReadIndex` uses zero wall-clock or virtual-clock leases (`R-04`). A

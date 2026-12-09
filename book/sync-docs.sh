@@ -31,6 +31,13 @@ cp "$repo_root"/docs/media/*.svg "$src_docs/media/"
 cp "$repo_root"/docs/media/*.png "$src_docs/media/"
 cp "$repo_root"/docs/media/*.gif "$src_docs/media/"
 
+if [ -d "$repo_root/playground/pkg" ]; then
+  rm -rf "$repo_root/book/src/playground/pkg"
+  mkdir -p "$repo_root/book/src/playground/pkg"
+  cp -R "$repo_root/playground/pkg/." "$repo_root/book/src/playground/pkg/"
+  rm -f "$repo_root/book/src/playground/pkg/.gitignore"
+fi
+
 export GH="https://github.com/david-engelmann/simraft-kv/blob/main"
 export GHTREE="https://github.com/david-engelmann/simraft-kv/tree/main"
 

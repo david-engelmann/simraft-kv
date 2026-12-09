@@ -74,6 +74,8 @@ fn completions_cover_all_shells_and_subcommands_deterministically() {
             "put",
             "get",
             "delete",
+            "status",
+            "--json",
             "completions",
             "bash",
             "zsh",

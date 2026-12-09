@@ -8,3 +8,6 @@ __pycache__/
 sweep-*.json
 proptest-regressions/
 .DS_Store
+/playground/pkg/
+/playground/target/
+/book/src/playground/pkg/
