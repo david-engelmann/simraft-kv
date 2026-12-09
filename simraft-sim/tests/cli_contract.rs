@@ -134,6 +134,7 @@ fn completions_flag_prints_all_shells_and_exits_without_running_simulation() {
             "--seeds",
             "--json",
             "--trace",
+            "--trace-html",
             "--chaos",
             "--nodes",
             "--ticks",
@@ -164,4 +165,37 @@ fn completions_flag_prints_all_shells_and_exits_without_running_simulation() {
         bad.stdout.is_empty(),
         "invalid shell must write nothing to stdout"
     );
+}
+
+#[test]
+fn trace_html_writes_deterministic_standalone_report() {
+    let dir = std::env::temp_dir().join(format!("simraft-trace-html-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let first_path = dir.join("seed-912-a.html");
+    let second_path = dir.join("seed-912-b.html");
+
+    for path in [&first_path, &second_path] {
+        let out = Command::new(env!("CARGO_BIN_EXE_simraft-sim"))
+            .args(["--seed", "912", "--seeds", "1", "--chaos", "--trace-html"])
+            .arg(path)
+            .output()
+            .expect("simraft-sim --trace-html runs");
+        assert!(
+            out.status.success(),
+            "trace-html run must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let first_html = std::fs::read_to_string(&first_path).expect("read first HTML report");
+    let second_html = std::fs::read_to_string(&second_path).expect("read second HTML report");
+    assert_eq!(
+        first_html, second_html,
+        "D-01: --trace-html must produce byte-identical HTML per seed"
+    );
+    assert!(first_html.contains("<!DOCTYPE html>"));
+    assert!(first_html.contains("<svg "));
+    assert!(first_html.contains("seed=912"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

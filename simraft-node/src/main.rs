@@ -22,7 +22,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use simraft_core::NodeId;
 use simraft_node::{
-    ClientOp, MemberConfig, NodeConfig, Shell, completions_script, run_client, run_node,
+    ClientOp, MemberConfig, NodeConfig, Shell, completions_script, query_status, run_client,
+    run_node,
 };
 
 #[derive(Parser)]
@@ -98,6 +99,12 @@ enum ClientCommand {
         /// The key.
         key: String,
     },
+    /// Inspect the contacted node's live Raft state without redirecting.
+    Status {
+        /// Print raw JSON instead of a single summary line.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -132,7 +139,51 @@ fn serve(args: ServeArgs) -> Result<(), simraft_node::NodeError> {
     run_node(&config)
 }
 
+fn json_field<'a>(json: &'a str, key: &str) -> &'a str {
+    let needle = format!("\"{key}\":");
+    let Some(start) = json.find(&needle) else {
+        return "-";
+    };
+    let rest = &json[start + needle.len()..];
+    rest.strip_prefix('"').map_or_else(
+        || {
+            let end = rest.find([',', '}']).unwrap_or(rest.len());
+            &rest[..end]
+        },
+        |quoted| {
+            let end = quoted.find('"').unwrap_or(quoted.len());
+            &quoted[..end]
+        },
+    )
+}
+
 fn client(args: ClientArgs) -> ExitCode {
+    if let ClientCommand::Status { json } = args.op {
+        return match query_status(args.server) {
+            Ok(body) => {
+                if json {
+                    println!("{body}");
+                } else {
+                    println!(
+                        "node={} role={} term={} leader={} commit={} applied={} last_log={} snapshot={}",
+                        json_field(&body, "node_id"),
+                        json_field(&body, "role"),
+                        json_field(&body, "current_term"),
+                        json_field(&body, "leader"),
+                        json_field(&body, "commit_index"),
+                        json_field(&body, "last_applied"),
+                        json_field(&body, "last_log_index"),
+                        json_field(&body, "snapshot_index"),
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("simraft-node: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let is_get = matches!(args.op, ClientCommand::Get { .. });
     let op = match args.op {
         ClientCommand::Put { key, value } => ClientOp::Put {
@@ -145,6 +196,7 @@ fn client(args: ClientArgs) -> ExitCode {
         ClientCommand::Delete { key } => ClientOp::Delete {
             key: key.into_bytes(),
         },
+        ClientCommand::Status { .. } => ClientOp::Status,
     };
     match run_client(args.server, &op) {
         Ok(Some(value)) => {

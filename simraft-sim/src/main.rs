@@ -5,10 +5,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use simraft_sim::{FaultConfig, Harness, Shell, SimConfig, completions_script};
+use simraft_sim::{FaultConfig, Harness, Shell, SimConfig, completions_script, render_trace_html};
 
 /// Deterministic simulation runs for simraft-kv.
 #[derive(Debug, Parser)]
@@ -26,6 +27,9 @@ struct Args {
     /// Print each run's full trace after its summary line.
     #[arg(long)]
     trace: bool,
+    /// Write a standalone SVG/HTML trace report to PATH.
+    #[arg(long, value_name = "PATH")]
+    trace_html: Option<PathBuf>,
     /// Enable the seeded multi-fault chaos profile (intermittent
     /// asymmetric partitions, crashes, clock jumps, and frame
     /// bit-flip corruption).
@@ -107,6 +111,29 @@ fn main() -> ExitCode {
         }
         if args.trace {
             print!("{}", report.trace.render());
+        }
+        if let Some(ref base_path) = args.trace_html {
+            let out_path = if args.seeds == 1 {
+                base_path.clone()
+            } else {
+                let stem = base_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("trace");
+                let ext = base_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("html");
+                base_path.with_file_name(format!("{stem}-seed-{}.{}", report.seed, ext))
+            };
+            let html = render_trace_html(&report);
+            if let Err(err) = std::fs::write(&out_path, html) {
+                eprintln!(
+                    "simraft-sim: failed to write trace HTML to {}: {err}",
+                    out_path.display()
+                );
+                return ExitCode::from(2);
+            }
         }
         all_passed = all_passed && report.passed();
     }

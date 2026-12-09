@@ -14,6 +14,7 @@
   </p>
   <p>
     <a href="https://david-engelmann.github.io/simraft-kv/">Documentation Book</a> ·
+    <a href="https://david-engelmann.github.io/simraft-kv/playground/index.html">Live WASM Playground</a> ·
     <a href="https://github.com/david-engelmann/simraft-kv/blob/main/docs/ARCHITECTURE.md">Architecture</a> ·
     <a href="https://github.com/david-engelmann/simraft-kv/blob/main/docs/INVARIANTS.md">Invariants</a> ·
     <a href="https://github.com/david-engelmann/simraft-kv/blob/main/docs/COMPARISON.md">Comparison</a> ·
@@ -147,9 +148,11 @@ cargo install simraft-node simraft-sim
 # Run 20 chaos seeds and emit one JSON verdict line per seed
 simraft-sim --seed 912 --seeds 20 --chaos --json
 
-# Replay a single seed byte-for-byte with full event trace output
-simraft-sim --seed 912 --seeds 1 --chaos --trace
+# Replay a single seed byte-for-byte with full event trace output or HTML swimlane
+simraft-sim --seed 912 --seeds 1 --chaos --trace --trace-html seed-912.html
 ```
+
+Or run the identical Rust chaos simulator, safety oracles, and Wing & Gong linearizability checker live in your browser on the [interactive WASM playground](https://david-engelmann.github.io/simraft-kv/playground/index.html).
 
 ### Operate a three-node localhost TCP cluster
 
@@ -162,6 +165,7 @@ simraft-node serve --id 3 --data-dir /tmp/sr-3 \
   --member 1@127.0.0.1:7001 --member 2@127.0.0.1:7002 --member 3@127.0.0.1:7003 &
 
 simraft-node client --server 127.0.0.1:7001 put config/epoch 7
+simraft-node client --server 127.0.0.1:7002 status            # direct member inspection (no redirect)
 simraft-node client --server 127.0.0.1:7002 get config/epoch   # follower redirect -> linearizable ReadIndex read
 simraft-node client --server 127.0.0.1:7003 delete config/epoch
 ```

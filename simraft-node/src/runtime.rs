@@ -24,6 +24,7 @@
 //! client implementation retries within its budget.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ use std::time::Duration;
 
 use simraft_core::{
     Action, ClientId, ClientResult, Config, EntryKind, Event, LogIndex, Message, Node, NodeId,
-    PersistKind, SnapshotMeta,
+    PersistKind, Role, SnapshotMeta,
 };
 use simraft_kv::machine::ERR_DECODE;
 use simraft_kv::{
@@ -95,6 +96,44 @@ struct Driver {
 impl Driver {
     fn leader_addr(&self, leader: Option<NodeId>) -> ClientResponse {
         ClientResponse::Redirect(leader.and_then(|id| self.members.get(&id).copied()))
+    }
+
+    fn status_json_bytes(&self) -> Vec<u8> {
+        let stats = self.node.stats();
+        let role = match stats.role {
+            Role::Follower => "Follower",
+            Role::PreCandidate => "PreCandidate",
+            Role::Candidate => "Candidate",
+            Role::Leader => "Leader",
+        };
+        let leader = stats
+            .leader
+            .map_or_else(|| "null".to_string(), |id| id.0.to_string());
+        let mut peers = String::from("[");
+        for (idx, (peer_id, peer_stats)) in stats.peers.iter().enumerate() {
+            if idx > 0 {
+                peers.push(',');
+            }
+            let _ = write!(
+                peers,
+                "{{\"id\":{},\"next_index\":{},\"match_index\":{}}}",
+                peer_id.0, peer_stats.next_index.0, peer_stats.match_index.0
+            );
+        }
+        peers.push(']');
+        format!(
+            "{{\"node_id\":{},\"role\":\"{}\",\"current_term\":{},\"leader\":{},\"commit_index\":{},\"last_applied\":{},\"last_log_index\":{},\"snapshot_index\":{},\"peers\":{}}}",
+            self.id.0,
+            role,
+            stats.current_term.0,
+            leader,
+            stats.commit_index.0,
+            stats.last_applied.0,
+            stats.last_log_index.0,
+            stats.snapshot_index.0,
+            peers,
+        )
+        .into_bytes()
     }
 
     /// Step the core with `event` and process every released
@@ -387,6 +426,11 @@ impl Driver {
                 }
                 ClientOp::Delete { key } => {
                     self.propose(client_id, seq, &KvOp::Delete { key }, reply)
+                }
+                ClientOp::Status => {
+                    let payload = self.status_json_bytes();
+                    let _ = reply.send(ClientResponse::Ok(Some(payload)));
+                    Ok(())
                 }
             },
         }

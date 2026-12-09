@@ -75,7 +75,7 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                 --server)
                     idx=$((idx + 1))
                     ;;
-                put|get|delete|help)
+                put|get|delete|status|help)
                     client_op="$word"
                     ;;
             esac
@@ -107,6 +107,10 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                 COMPREPLY=()
                 return 0
             fi
+            if [ "$client_op" = "status" ]; then
+                COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
+                return 0
+            fi
             if [ -n "$client_op" ]; then
                 COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
                 return 0
@@ -116,7 +120,7 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                     COMPREPLY=( $(compgen -W "--server -h --help" -- "$cur") )
                     ;;
                 *)
-                    COMPREPLY=( $(compgen -W "put get delete help --server -h --help" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "put get delete status help --server -h --help" -- "$cur") )
                     ;;
             esac
             return 0
@@ -143,6 +147,7 @@ _simraft_node_client() {
         'put:Store a value under a key'
         'get:Fetch the value under a key'
         'delete:Remove a key'
+        'status:Inspect live node Raft state (--json)'
         'help:Print help for a client subcommand'
     )
     _arguments -C \
@@ -156,7 +161,16 @@ _simraft_node_client() {
             _describe -t operations 'simraft-node client operation' ops
             ;;
         args)
-            _arguments '(-h --help)'{-h,--help}'[Print help]'
+            case "${line[1]}" in
+                status)
+                    _arguments \
+                        '--json[Emit raw status JSON]' \
+                        '(-h --help)'{-h,--help}'[Print help]'
+                    ;;
+                *)
+                    _arguments '(-h --help)'{-h,--help}'[Print help]'
+                    ;;
+            esac
             ;;
     esac
 }
@@ -229,10 +243,12 @@ complete -c simraft-node -n "__fish_seen_subcommand_from serve" -s h -l help -d 
 
 complete -c simraft-node -n "__fish_seen_subcommand_from client" -l server -r -d "Cluster member socket address (--server)"
 complete -c simraft-node -n "__fish_seen_subcommand_from client" -s h -l help -d "Print help"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete help" -a "put" -d "Store a value under a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete help" -a "get" -d "Fetch the value under a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete help" -a "delete" -d "Remove a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete help" -a "help" -d "Print help"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "put" -d "Store a value under a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "get" -d "Fetch the value under a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "delete" -d "Remove a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "status" -d "Inspect live node Raft state"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and __fish_seen_subcommand_from status" -l json -d "Emit raw status JSON (--json)"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "help" -d "Print help"
 
 complete -c simraft-node -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell" -d "Target shell"
 complete -c simraft-node -n "__fish_seen_subcommand_from completions" -s h -l help -d "Print help"
@@ -267,16 +283,20 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-node' -ScriptBlock {
         }
         'client' {
             $hasOp = $false
+            $isStatus = $false
             foreach ($t in $tokens) {
-                if ($t -in @('put', 'get', 'delete', 'help')) {
+                if ($t -in @('put', 'get', 'delete', 'status', 'help')) {
                     $hasOp = $true
+                    if ($t -eq 'status') { $isStatus = $true }
                     break
                 }
             }
-            if ($hasOp) {
+            if ($isStatus) {
+                @('--json', '-h', '--help')
+            } elseif ($hasOp) {
                 @('-h', '--help')
             } else {
-                @('--server', 'put', 'get', 'delete', 'help', '-h', '--help')
+                @('--server', 'put', 'get', 'delete', 'status', 'help', '-h', '--help')
             }
         }
         'completions' {

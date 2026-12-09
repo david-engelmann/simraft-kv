@@ -101,7 +101,7 @@ def _reserve_loopback_ports(count: int) -> list[int]:
 
 class SimRaftKvSdkTests(unittest.TestCase):
     def test_version_matches_package(self) -> None:
-        self.assertEqual(simraft_kv.__version__, "0.2.7")
+        self.assertEqual(simraft_kv.__version__, "0.3.0")
         self.assertEqual(simraft_kv.version(), simraft_kv.__version__)
 
     def test_completions_cover_all_shells_for_sim_and_node(self) -> None:
@@ -119,6 +119,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
                     "--seeds",
                     "--json",
                     "--trace",
+                    "--trace-html",
                     "--chaos",
                     "--nodes",
                     "--ticks",
@@ -150,6 +151,8 @@ class SimRaftKvSdkTests(unittest.TestCase):
                         "put",
                         "get",
                         "delete",
+                        "status",
+                        "--json",
                         "completions",
                     ):
                         self.assertIn(token, script)
@@ -193,7 +196,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
         sim_bin = simraft_kv.find_binary()
         node_bin = simraft_kv.find_node_binary()
         target = "x86_64-unknown-linux-gnu"
-        tag = "v0.2.7"
+        tag = "v0.3.0"
 
         with tempfile.TemporaryDirectory(prefix="simraft-install-test-") as tmp:
             tmp_path = Path(tmp)
@@ -253,7 +256,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(ver_proc.returncode, 0, ver_proc.stderr)
-                self.assertIn("0.2.7", ver_proc.stdout)
+                self.assertIn("0.3.0", ver_proc.stdout)
 
             # Tamper with the second archive's SHA-256 and ensure install.sh
             # fails closed (exit 1) BEFORE extracting even the first binary.
@@ -366,6 +369,11 @@ class SimRaftKvSdkTests(unittest.TestCase):
             simraft_kv.encode_client_request(
                 1, 1, "delete", bytes(simraft_kv.MAX_PAYLOAD_BYTES - 20)
             )
+        status_req = simraft_kv.encode_client_request(0, 0, "status")
+        self.assertEqual(len(status_req), 31)
+        self.assertEqual(status_req[4:11], b"SRCL\x01\x00\x04")
+        with self.assertRaises(ValueError):
+            simraft_kv.encode_client_request(0, 0, "status", "unexpected-key")
 
         client = simraft_kv.SimRaftClient(
             ["127.0.0.1:9"], client_id=42, timeout=0.0
@@ -709,6 +717,16 @@ class SimRaftKvSdkTests(unittest.TestCase):
                 )
                 client.put("greeting", "hello-raft")
                 client.put(b"raw-bytes", b"\x00\xff\x42")
+
+                statuses = [client.status(addr) for addr in addrs]
+                self.assertEqual(
+                    sum(1 for st in statuses if st.role == "Leader"),
+                    1,
+                    f"expected 1 leader across cluster statuses: {statuses}",
+                )
+                leader_status = next(st for st in statuses if st.role == "Leader")
+                self.assertGreaterEqual(len(leader_status.peers), 2)
+                self.assertGreaterEqual(leader_status.last_applied, 2)
 
                 self.assertEqual(client.get_text("greeting"), "hello-raft")
                 self.assertEqual(client.get(b"raw-bytes"), b"\x00\xff\x42")

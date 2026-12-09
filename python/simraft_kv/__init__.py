@@ -21,6 +21,8 @@ __all__ = [
     "ClientReply",
     "MAX_CLIENT_BODY_BYTES",
     "MAX_PAYLOAD_BYTES",
+    "NodeStatus",
+    "PeerProgress",
     "SeedReport",
     "SimRaftClient",
     "SimRaftError",
@@ -35,7 +37,7 @@ __all__ = [
     "version",
 ]
 
-__version__ = "0.2.7"
+__version__ = "0.3.0"
 
 PathInput = str | os.PathLike[str]
 
@@ -49,6 +51,7 @@ _U64_MAX = 0xFFFF_FFFF_FFFF_FFFF
 _OP_PUT = 1
 _OP_GET = 2
 _OP_DELETE = 3
+_OP_STATUS = 4
 
 _STATUS_OK = 0
 _STATUS_REDIRECT = 1
@@ -138,6 +141,30 @@ class ClientReply:
     value: bytes | None = None
     leader_hint: str | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PeerProgress:
+    """Replication progress tracked by a leader for one peer node."""
+
+    id: int
+    next_index: int
+    match_index: int
+
+
+@dataclass(frozen=True, slots=True)
+class NodeStatus:
+    """Live Raft operating snapshot returned by ``simraft-node client status``."""
+
+    node_id: int
+    role: str
+    current_term: int
+    leader: int | None
+    commit_index: int
+    last_applied: int
+    last_log_index: int
+    snapshot_index: int
+    peers: tuple[PeerProgress, ...]
 
 
 def _find_executable(
@@ -283,7 +310,7 @@ def encode_client_request(
     client_id: int,
     seq: int,
     op: str,
-    key: bytes | str,
+    key: bytes | str = b"",
     value: bytes | str | None = None,
 ) -> bytes:
     """Encode a length-prefixed ``"SRCL"`` v1 client request matching ``simraft-node``."""
@@ -292,6 +319,22 @@ def encode_client_request(
     if not isinstance(op, str):
         raise TypeError(f"op must be str, got {type(op).__name__}")
     op_norm = op.strip().lower()
+    if op_norm == "status":
+        if key not in (b"", ""):
+            raise ValueError("status operation does not accept a key")
+        if value is not None:
+            raise ValueError("status operation does not accept a value")
+        body_len = 27
+        return struct.pack(
+            "<I4sHBQQI",
+            body_len,
+            _CLIENT_MAGIC,
+            _CLIENT_VERSION,
+            _OP_STATUS,
+            cid,
+            seq_num,
+            0,
+        )
     key_bytes = _coerce_bytes(key, "key")
 
     if op_norm == "put":
@@ -376,7 +419,7 @@ def encode_client_request(
         )
 
     raise ValueError(
-        f"unknown client op {op!r}; expected 'put', 'get', or 'delete'"
+        f"unknown client op {op!r}; expected 'put', 'get', 'delete', or 'status'"
     )
 
 
@@ -631,6 +674,72 @@ class SimRaftClient:
     def delete(self, key: bytes | str) -> None:
         """Linearizably remove ``key``."""
         self._execute("delete", key)
+
+    def status(self, server: str | None = None) -> NodeStatus:
+        """Query ``server`` (defaulting to ``self.servers[0]``) without redirecting."""
+        target = self._servers[0] if server is None else server.strip()
+        if not target:
+            raise ValueError("server must not be empty")
+        _parse_server_addr(target)
+        request = encode_client_request(0, 0, "status")
+        deadline = time.monotonic() + self._timeout
+        last_detail = "no server contacted"
+        while True:
+            remaining = deadline - time.monotonic()
+            if self._timeout == 0.0:
+                conn_to = self._connect_timeout
+                io_to = max(self._connect_timeout, 1.0)
+            else:
+                conn_to = max(0.02, min(self._connect_timeout, max(0.02, remaining)))
+                io_to = max(
+                    0.05,
+                    min(max(self._connect_timeout * 2.0, 2.0), max(0.05, remaining)),
+                )
+            try:
+                reply = _send_srcl_request(
+                    target,
+                    request,
+                    connect_timeout=conn_to,
+                    io_timeout=io_to,
+                )
+            except (OSError, ValueError) as exc:
+                last_detail = f"{target}: {exc}"
+            else:
+                if reply.status == "ok" and reply.value is not None:
+                    data = json.loads(reply.value.decode("utf-8"))
+                    peers = tuple(
+                        PeerProgress(
+                            id=int(p["id"]),
+                            next_index=int(p["next_index"]),
+                            match_index=int(p["match_index"]),
+                        )
+                        for p in data.get("peers", [])
+                    )
+                    return NodeStatus(
+                        node_id=int(data["node_id"]),
+                        role=str(data["role"]),
+                        current_term=int(data["current_term"]),
+                        leader=(
+                            None
+                            if data.get("leader") is None
+                            else int(data["leader"])
+                        ),
+                        commit_index=int(data["commit_index"]),
+                        last_applied=int(data["last_applied"]),
+                        last_log_index=int(data["last_log_index"]),
+                        snapshot_index=int(data["snapshot_index"]),
+                        peers=peers,
+                    )
+                last_detail = reply.error or f"{target} returned {reply.status}"
+
+            now = time.monotonic()
+            if now >= deadline:
+                raise SimRaftError(
+                    f"client status did not complete within {self._timeout:g}s: {last_detail}"
+                )
+            sleep_for = min(0.05, max(0.0, deadline - now))
+            if sleep_for > 0.0:
+                time.sleep(sleep_for)
 
 
 def version(*, binary: PathInput | None = None) -> str:

@@ -28,7 +28,7 @@ pub mod completions;
 pub mod runtime;
 pub mod store;
 
-pub use client::Client;
+pub use client::{Client, query_status};
 pub use completions::{Shell, completions_script};
 
 use std::collections::BTreeSet;
@@ -158,6 +158,8 @@ pub enum ClientOp {
         /// The key to remove.
         key: Vec<u8>,
     },
+    /// Query the contacted node's live Raft operating state without redirecting.
+    Status,
 }
 
 /// The adapter's error type: every variant names the values that

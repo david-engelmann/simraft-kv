@@ -30,7 +30,8 @@ examples:
 	cargo build --locked -p simraft-sim --bin simraft-sim
 	cargo build --locked -p simraft-node --bin simraft-node
 	python3 examples/chaos_sweep_and_replay.py
-	sh examples/cluster_quickstart.sh
+	sh examples/cluster_quickstart.sh --sim-only
+	sh examples/live_nemesis_drill.sh
 
 fuzz-check:
 	CARGO_TARGET_DIR="$(CURDIR)/target" cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check

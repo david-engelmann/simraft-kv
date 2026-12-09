@@ -3,11 +3,13 @@
 use std::fmt;
 use std::str::FromStr;
 
+#[cfg(feature = "cli")]
 use clap::ValueEnum;
 
 /// Supported interactive shells for static completion script generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum)]
-#[value(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
+#[cfg_attr(feature = "cli", value(rename_all = "lowercase"))]
 pub enum Shell {
     /// GNU Bourne-Again Shell (`bash`).
     Bash,
@@ -64,13 +66,13 @@ const BASH_COMPLETIONS: &str = r#"_simraft_sim() {
             COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") )
             return 0
             ;;
-        --seed|--seeds|--nodes|--ticks)
+        --seed|--seeds|--nodes|--ticks|--trace-html)
             COMPREPLY=()
             return 0
             ;;
     esac
 
-    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --chaos --nodes --ticks --completions -h --help -V --version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --trace-html --chaos --nodes --ticks --completions -h --help -V --version" -- "$cur") )
     return 0
 }
 
@@ -85,6 +87,7 @@ _simraft_sim() {
         '--seeds=[Number of consecutive seeds to run]:seeds:' \
         '--json[Emit one JSON object per run]' \
         '--trace[Print full trace after each summary line]' \
+        '--trace-html=[Write standalone interactive SVG/HTML trace report]:path:_files' \
         '--chaos[Enable seeded multi-fault chaos profile]' \
         '--nodes=[Cluster size for every run]:nodes:' \
         '--ticks=[Total tick budget per run]:ticks:' \
@@ -105,6 +108,7 @@ complete -c simraft-sim -l seed -r -d "First seed to run (--seed)"
 complete -c simraft-sim -l seeds -r -d "Number of consecutive seeds to run (--seeds)"
 complete -c simraft-sim -l json -d "Emit one JSON object per run (--json)"
 complete -c simraft-sim -l trace -d "Print full trace after each summary line (--trace)"
+complete -c simraft-sim -l trace-html -r -F -d "Write standalone SVG/HTML trace report (--trace-html)"
 complete -c simraft-sim -l chaos -d "Enable seeded multi-fault chaos profile (--chaos)"
 complete -c simraft-sim -l nodes -r -d "Cluster size for every run (--nodes)"
 complete -c simraft-sim -l ticks -r -d "Total tick budget per run (--ticks)"
@@ -132,7 +136,7 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-sim' -ScriptBlock {
 
     if ($prev -eq '--completions') {
         $candidates = @('bash', 'zsh', 'fish', 'powershell')
-    } elseif ($prev -in @('--seed', '--seeds', '--nodes', '--ticks')) {
+    } elseif ($prev -in @('--seed', '--seeds', '--nodes', '--ticks', '--trace-html')) {
         $candidates = @()
     } else {
         $candidates = @(
@@ -140,6 +144,7 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-sim' -ScriptBlock {
             '--seeds',
             '--json',
             '--trace',
+            '--trace-html',
             '--chaos',
             '--nodes',
             '--ticks',

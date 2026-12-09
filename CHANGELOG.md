@@ -4,6 +4,16 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- Interactive browser WebAssembly playground (`playground/` + `book/src/playground/index.html`) running `simraft-sim` chaos sweeps, safety oracles, Wing and Gong linearizability checks, and pure-Rust SVG swimlane generation client-side.
+- Pure-Rust deterministic SVG swimlane and standalone HTML report generator (`simraft_sim::{render_trace_svg, render_trace_html}`) exposed via `simraft-sim --trace-html <PATH>`.
+- Non-redirected `"SRCL"` v1 op `4` (`ClientOp::Status`) returning live `Node::stats` JSON, exposed via `simraft_node::query_status`, `simraft-node client --server <ADDR> status [--json]`, and Python `SimRaftClient.status()` (`NodeStatus`, `PeerProgress`).
+- Live three-node leader-kill and catch-up nemesis drill (`examples/live_nemesis_drill.sh`) wired into `Makefile` and `.github/workflows/ci.yml`.
+- Optional default `cli` feature on `simraft-sim` so library and WebAssembly embeddings omit `clap`, plus `.gitattributes` Linguist configuration and monthly grouped `github-actions` updates in `.github/dependabot.yml`.
+
 ## [0.2.7] - 2026-12-08
 
 ### Added

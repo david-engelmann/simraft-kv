@@ -60,7 +60,7 @@ jobs:
           fi
           echo "no forbidden nondeterminism identifiers"
       - name: ShellCheck shell scripts
-        run: shellcheck install.sh book/sync-docs.sh examples/cluster_quickstart.sh
+        run: shellcheck install.sh book/sync-docs.sh examples/cluster_quickstart.sh examples/live_nemesis_drill.sh
 
   rust-gates-matrix:
     name: Rust gates (${{ matrix.os }})
@@ -115,6 +115,7 @@ jobs:
           else
             python3 examples/chaos_sweep_and_replay.py
             sh examples/cluster_quickstart.sh --live-tcp
+            sh examples/live_nemesis_drill.sh
           fi
 
   macos-gates:
@@ -156,6 +157,7 @@ jobs:
         run: |
           python3 examples/chaos_sweep_and_replay.py
           sh examples/cluster_quickstart.sh --live-tcp
+          sh examples/live_nemesis_drill.sh
 
   deny:
     name: Supply-chain audit (cargo-deny)

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["simraft-core", "simraft-kv", "simraft-sim", "simraft-node", "simraft-wire"]
+exclude = ["fuzz", "playground"]
 
 [workspace.package]
 edition = "2024"
