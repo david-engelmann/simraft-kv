@@ -5,24 +5,26 @@
 //! nondeterminism (`D-02`), so two runs of the same seed produce
 //! byte-for-byte identical SVG and HTML artifacts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use simraft_core::NodeId;
 
+use crate::faults::DirectedCut;
 use crate::harness::RunReport;
-use crate::history::{Op, OpResult};
+use crate::history::{Op, OpRecord, OpResult};
 use crate::liz::Verdict;
 
 const SVG_W: f64 = 920.0;
-const X_LEFT: f64 = 104.0;
+const X_LEFT: f64 = 112.0;
 const X_RIGHT: f64 = 892.0;
 const PLOT_W: f64 = X_RIGHT - X_LEFT;
-const HEADER_H: f64 = 62.0;
+const HEADER_H: f64 = 66.0;
 const CLOCK_STRIP_H: f64 = 30.0;
-const LANE_H: f64 = 46.0;
-const CLIENT_LANE_H: f64 = 46.0;
-const FOOTER_H: f64 = 46.0;
+const LANE_H: f64 = 48.0;
+const KEY_LANE_H: f64 = 32.0;
+const MAX_KEY_LANES: usize = 6;
+const FOOTER_H: f64 = 48.0;
 
 fn escape_html(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -51,7 +53,10 @@ enum SwimEventKind {
     Restart(NodeId),
     StepDown(NodeId),
     ClockJump,
+    ClockSkew(NodeId),
     FrameCorrupt(NodeId),
+    SnapshotCompact(NodeId),
+    SnapshotCorrupt(NodeId),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +143,36 @@ fn push_parsed_event(
             tick,
             kind: SwimEventKind::ClockJump,
         });
+    } else if let Some(after) = body.strip_prefix("clock_skew ") {
+        if let Some(tok) = after.split_whitespace().next()
+            && let Some(id) = parse_node_id_token(tok)
+        {
+            nodes.insert(id);
+            events.push(SwimEvent {
+                tick,
+                kind: SwimEventKind::ClockSkew(id),
+            });
+        }
+    } else if let Some(after) = body.strip_prefix("snapshot_compact ") {
+        if let Some(tok) = after.split_whitespace().next()
+            && let Some(id) = parse_node_id_token(tok)
+        {
+            nodes.insert(id);
+            events.push(SwimEvent {
+                tick,
+                kind: SwimEventKind::SnapshotCompact(id),
+            });
+        }
+    } else if let Some(after) = body.strip_prefix("corrupt_snapshot ") {
+        if let Some(tok) = after.split_whitespace().next()
+            && let Some(id) = parse_node_id_token(tok)
+        {
+            nodes.insert(id);
+            events.push(SwimEvent {
+                tick,
+                kind: SwimEventKind::SnapshotCorrupt(id),
+            });
+        }
     } else if let Some(arrow) = body.strip_prefix("frame_corrupted ")
         && let Some((from_tok, _)) = arrow.split_once("->")
         && let Some(id) = parse_node_id_token(from_tok.trim())
@@ -164,6 +199,17 @@ fn tick_to_x(tick: u64, max_tick: u64) -> f64 {
 }
 
 fn verdict_meta(report: &RunReport) -> (&'static str, &'static str) {
+    if let Some(violation) = &report.oracle_failure {
+        let label = match violation.oracle {
+            "election_safety" => "FAIL · Election Safety",
+            "leader_append_only" => "FAIL · Append-Only",
+            "log_matching" => "FAIL · Log Matching",
+            "leader_completeness" => "FAIL · Leader Complete",
+            "state_machine_safety" => "FAIL · State Machine",
+            _ => "FAIL · Safety Oracle",
+        };
+        return (label, "#f87171");
+    }
     match &report.verdict {
         Verdict::Linearizable if report.passed() => ("PASS · Linearizable", "#34d399"),
         Verdict::Linearizable => ("FAIL · Convergence", "#f59e0b"),
@@ -176,7 +222,7 @@ fn write_svg_header_and_phases(
     svg: &mut String,
     report: &RunReport,
     healing_tick: Option<u64>,
-    client_top: f64,
+    client_bottom: f64,
     svg_h: f64,
 ) {
     let max_tick = report.ticks_run.max(1);
@@ -197,31 +243,32 @@ fn write_svg_header_and_phases(
     );
     let _ = writeln!(
         svg,
-        "<text x=\"20\" y=\"26\" fill=\"#f0f6fc\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\" font-weight=\"700\">seed={} · ticks={} · digest={}...</text>",
-        report.seed, report.ticks_run, digest_short
+        "<text x=\"20\" y=\"25\" fill=\"#f0f6fc\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"13\" font-weight=\"700\">seed={} · ticks={} · max_term=T{} · digest={}...</text>",
+        report.seed, report.ticks_run, report.max_term.0, digest_short
     );
     let _ = writeln!(
         svg,
-        "<text x=\"20\" y=\"45\" fill=\"#8b949e\" font-family=\"ui-sans-serif,system-ui,sans-serif\" font-size=\"11\">converged={} · leader_converged={} · max_commit_latency={}t · ops={}</text>",
+        "<text x=\"20\" y=\"45\" fill=\"#8b949e\" font-family=\"ui-sans-serif,system-ui,sans-serif\" font-size=\"11\">converged={} · leader_converged={} · max_commit_latency={}t · step_downs={} · ops={}</text>",
         report.converged,
         report.leader_converged,
         report.max_commit_latency_ticks,
+        report.step_downs,
         report.history.len()
     );
     let _ = writeln!(
         svg,
-        "<rect x=\"716\" y=\"14\" width=\"176\" height=\"26\" rx=\"6\" fill=\"#161b22\" stroke=\"{badge_color}\"/>"
+        "<rect x=\"708\" y=\"14\" width=\"184\" height=\"26\" rx=\"6\" fill=\"#161b22\" stroke=\"{badge_color}\"/>"
     );
     let _ = writeln!(
         svg,
-        "<text x=\"804\" y=\"31\" text-anchor=\"middle\" fill=\"{badge_color}\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"11\" font-weight=\"700\">{badge_text}</text>"
+        "<text x=\"800\" y=\"31\" text-anchor=\"middle\" fill=\"{badge_color}\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"11\" font-weight=\"700\">{badge_text}</text>"
     );
 
     if let Some(heal_t) = healing_tick {
         let hx = tick_to_x(heal_t, max_tick);
         let chaos_w = (hx - X_LEFT).max(0.0);
         let heal_w = (X_RIGHT - hx).max(0.0);
-        let body_h = client_top + CLIENT_LANE_H - HEADER_H;
+        let body_h = client_bottom - HEADER_H;
         let _ = writeln!(
             svg,
             "<rect x=\"{X_LEFT:.1}\" y=\"{HEADER_H:.1}\" width=\"{chaos_w:.1}\" height=\"{body_h:.1}\" fill=\"#f87171\" fill-opacity=\"0.05\"/>"
@@ -232,8 +279,7 @@ fn write_svg_header_and_phases(
         );
         let _ = writeln!(
             svg,
-            "<line x1=\"{hx:.1}\" y1=\"{HEADER_H:.1}\" x2=\"{hx:.1}\" y2=\"{:.1}\" stroke=\"#34d399\" stroke-width=\"1.2\" stroke-dasharray=\"4 3\"/>",
-            client_top + CLIENT_LANE_H
+            "<line x1=\"{hx:.1}\" y1=\"{HEADER_H:.1}\" x2=\"{hx:.1}\" y2=\"{client_bottom:.1}\" stroke=\"#34d399\" stroke-width=\"1.2\" stroke-dasharray=\"4 3\"/>"
         );
         let _ = writeln!(
             svg,
@@ -249,13 +295,12 @@ fn write_svg_header_and_phases(
         let gx = tick_to_x(tick_val, max_tick);
         let _ = writeln!(
             svg,
-            "<line x1=\"{gx:.1}\" y1=\"{lanes_top:.1}\" x2=\"{gx:.1}\" y2=\"{:.1}\" stroke=\"#21262d\" stroke-width=\"1\"/>",
-            client_top + CLIENT_LANE_H
+            "<line x1=\"{gx:.1}\" y1=\"{lanes_top:.1}\" x2=\"{gx:.1}\" y2=\"{client_bottom:.1}\" stroke=\"#21262d\" stroke-width=\"1\"/>"
         );
         let _ = writeln!(
             svg,
             "<text x=\"{gx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"#6e7681\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"9\">{tick_val}</text>",
-            client_top + CLIENT_LANE_H + 14.0
+            client_bottom + 14.0
         );
     }
 }
@@ -302,6 +347,166 @@ fn write_clock_and_node_lanes(
     }
 }
 
+fn write_partition_spans(
+    svg: &mut String,
+    partitions: &[DirectedCut],
+    node_id: NodeId,
+    cy: f64,
+    max_tick: u64,
+) {
+    let mut spans: BTreeMap<(u64, u64), Vec<String>> = BTreeMap::new();
+    for cut in partitions {
+        if cut.from == node_id || cut.to == node_id {
+            spans
+                .entry((cut.start, cut.end))
+                .or_default()
+                .push(format!("n{}->n{}", cut.from.0, cut.to.0));
+        }
+    }
+    for ((start, end), cuts) in spans {
+        let sx = tick_to_x(start, max_tick);
+        let ex = tick_to_x(end.min(max_tick), max_tick);
+        let w = (ex - sx).max(2.0);
+        let title = escape_html(&cuts.join(", "));
+        let _ = writeln!(
+            svg,
+            "<rect x=\"{sx:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"30\" rx=\"3\" fill=\"#f59e0b\" fill-opacity=\"0.12\" stroke=\"#f59e0b\" stroke-opacity=\"0.4\" stroke-dasharray=\"3 2\"><title>partition {title} [{start}..{end})</title></rect>",
+            cy - 15.0
+        );
+    }
+}
+
+fn write_leader_tenures(
+    svg: &mut String,
+    report: &RunReport,
+    events: &[SwimEvent],
+    node_id: NodeId,
+    cy: f64,
+    max_tick: u64,
+) {
+    for (l_idx, (start_t, leader, term)) in report.leader_history.iter().enumerate() {
+        if *leader != node_id {
+            continue;
+        }
+        let next_leader_t = report
+            .leader_history
+            .get(l_idx + 1)
+            .map_or(max_tick, |(next_t, _, _)| *next_t);
+        let stop_event_t = events
+            .iter()
+            .filter(|ev| {
+                ev.tick >= *start_t
+                    && matches!(
+                        ev.kind,
+                        SwimEventKind::Crash(id) | SwimEventKind::StepDown(id) if id == node_id
+                    )
+            })
+            .map(|ev| ev.tick)
+            .min()
+            .unwrap_or(max_tick);
+        let end_t = next_leader_t.min(stop_event_t).max(*start_t);
+        let lx = tick_to_x(*start_t, max_tick);
+        let rx = tick_to_x(end_t, max_tick);
+        let w = (rx - lx).max(3.0);
+        let _ = writeln!(
+            svg,
+            "<rect x=\"{lx:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"16\" rx=\"3\" fill=\"#38bdf8\" fill-opacity=\"0.24\" stroke=\"#38bdf8\" stroke-width=\"1\"><title>Leader n{} T{} [{start_t}..{end_t}]</title></rect>",
+            cy - 8.0,
+            node_id.0,
+            term.0
+        );
+        if w > 28.0 {
+            let _ = writeln!(
+                svg,
+                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#7dd3fc\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"9\">T{}</text>",
+                lx + 3.0,
+                cy + 3.0,
+                term.0
+            );
+        }
+    }
+}
+
+fn write_node_events(
+    svg: &mut String,
+    events: &[SwimEvent],
+    node_id: NodeId,
+    cy: f64,
+    max_tick: u64,
+) {
+    for ev in events {
+        let ex = tick_to_x(ev.tick, max_tick);
+        match ev.kind {
+            SwimEventKind::Crash(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<circle cx=\"{ex:.1}\" cy=\"{cy:.1}\" r=\"4.5\" fill=\"#f87171\"><title>crash n{} @{}</title></circle>",
+                    id.0, ev.tick
+                );
+            }
+            SwimEventKind::Restart(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<circle cx=\"{ex:.1}\" cy=\"{cy:.1}\" r=\"4.0\" fill=\"#34d399\"><title>restart n{} @{}</title></circle>",
+                    id.0, ev.tick
+                );
+            }
+            SwimEventKind::StepDown(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"6\" height=\"6\" fill=\"#fbbf24\"><title>step_down n{} @{}</title></rect>",
+                    ex - 3.0,
+                    cy - 3.0,
+                    id.0,
+                    ev.tick
+                );
+            }
+            SwimEventKind::FrameCorrupt(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<polygon points=\"{ex:.1},{:.1} {:.1},{cy:.1} {ex:.1},{:.1} {:.1},{cy:.1}\" fill=\"#fb923c\"><title>frame_corrupted n{} @{}</title></polygon>",
+                    cy - 4.0,
+                    ex + 4.0,
+                    cy + 4.0,
+                    ex - 4.0,
+                    id.0,
+                    ev.tick
+                );
+            }
+            SwimEventKind::SnapshotCompact(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"5\" height=\"5\" rx=\"1\" fill=\"#c084fc\"><title>snapshot n{} @{}</title></rect>",
+                    ex - 2.5,
+                    cy - 13.0,
+                    id.0,
+                    ev.tick
+                );
+            }
+            SwimEventKind::ClockSkew(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<circle cx=\"{ex:.1}\" cy=\"{:.1}\" r=\"3.0\" fill=\"#a78bfa\"><title>clock_skew n{} @{}</title></circle>",
+                    cy + 11.0,
+                    id.0,
+                    ev.tick
+                );
+            }
+            SwimEventKind::SnapshotCorrupt(id) if id == node_id => {
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"6\" height=\"6\" fill=\"none\" stroke=\"#f87171\" stroke-width=\"1.4\"><title>corrupt_snapshot n{} @{}</title></rect>",
+                    ex - 3.0,
+                    cy - 14.0,
+                    id.0,
+                    ev.tick
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 fn write_single_node_lane(
     svg: &mut String,
     report: &RunReport,
@@ -320,108 +525,177 @@ fn write_single_node_lane(
         cy + 4.0,
         node_id.0
     );
-
-    for (l_idx, (start_t, leader, term)) in report.leader_history.iter().enumerate() {
-        if *leader != node_id {
-            continue;
-        }
-        let end_t = report
-            .leader_history
-            .get(l_idx + 1)
-            .map_or(max_tick, |(next_t, _, _)| *next_t);
-        let lx = tick_to_x(*start_t, max_tick);
-        let rx = tick_to_x(end_t.max(*start_t), max_tick);
-        let w = (rx - lx).max(3.0);
-        let _ = writeln!(
-            svg,
-            "<rect x=\"{lx:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"16\" rx=\"3\" fill=\"#38bdf8\" fill-opacity=\"0.22\" stroke=\"#38bdf8\" stroke-width=\"1\"/>",
-            cy - 8.0
-        );
-        if w > 28.0 {
-            let _ = writeln!(
-                svg,
-                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#7dd3fc\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"9\">T{}</text>",
-                lx + 3.0,
-                cy + 3.0,
-                term.0
-            );
-        }
-    }
-
-    for ev in events {
-        let ex = tick_to_x(ev.tick, max_tick);
-        match ev.kind {
-            SwimEventKind::Crash(id) if id == node_id => {
-                let _ = writeln!(
-                    svg,
-                    "<circle cx=\"{ex:.1}\" cy=\"{cy:.1}\" r=\"4.5\" fill=\"#f87171\"/>"
-                );
-            }
-            SwimEventKind::Restart(id) if id == node_id => {
-                let _ = writeln!(
-                    svg,
-                    "<circle cx=\"{ex:.1}\" cy=\"{cy:.1}\" r=\"4.0\" fill=\"#34d399\"/>"
-                );
-            }
-            SwimEventKind::StepDown(id) if id == node_id => {
-                let _ = writeln!(
-                    svg,
-                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"6\" height=\"6\" fill=\"#fbbf24\"/>",
-                    ex - 3.0,
-                    cy - 3.0
-                );
-            }
-            SwimEventKind::FrameCorrupt(id) if id == node_id => {
-                let _ = writeln!(
-                    svg,
-                    "<polygon points=\"{ex:.1},{:.1} {:.1},{cy:.1} {ex:.1},{:.1} {:.1},{cy:.1}\" fill=\"#fb923c\"/>",
-                    cy - 4.0,
-                    ex + 4.0,
-                    cy + 4.0,
-                    ex - 4.0
-                );
-            }
-            _ => {}
-        }
-    }
+    write_partition_spans(svg, &report.partitions, node_id, cy, max_tick);
+    write_leader_tenures(svg, report, events, node_id, cy, max_tick);
+    write_node_events(svg, events, node_id, cy, max_tick);
 }
 
-fn write_client_lane_and_footer(svg: &mut String, report: &RunReport, client_top: f64, svg_h: f64) {
-    let max_tick = report.ticks_run.max(1);
-    let client_cy = CLIENT_LANE_H.mul_add(0.5, client_top);
+fn ordered_key_groups(report: &RunReport) -> Vec<(Vec<u8>, Vec<&OpRecord>)> {
+    let mut by_key: BTreeMap<Vec<u8>, Vec<&OpRecord>> = BTreeMap::new();
+    for rec in report.history.records() {
+        by_key.entry(rec.op.key().to_vec()).or_default().push(rec);
+    }
+    let bad_key = match &report.verdict {
+        Verdict::NotLinearizable { key, .. } => Some(key.as_slice()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    if let Some(bk) = bad_key
+        && let Some(recs) = by_key.remove(bk)
+    {
+        out.push((bk.to_vec(), recs));
+    }
+    for (k, recs) in by_key {
+        if out.len() >= MAX_KEY_LANES {
+            break;
+        }
+        out.push((k, recs));
+    }
+    out
+}
+
+fn op_label(rec: &OpRecord) -> String {
+    let key = String::from_utf8_lossy(rec.op.key());
+    let ret = rec
+        .return_tick
+        .map_or_else(|| "pending".to_string(), |t| t.to_string());
+    let res = match &rec.result {
+        Some(OpResult::Ack) => "ok".to_string(),
+        Some(OpResult::Value(Some(v))) => format!("={}", String::from_utf8_lossy(v)),
+        Some(OpResult::Value(None)) => "=None".to_string(),
+        Some(OpResult::Error(e)) => format!("err:{e}"),
+        None => "pending".to_string(),
+    };
+    let kind = match &rec.op {
+        Op::Put { value, .. } => format!("Put({key}={})", String::from_utf8_lossy(value)),
+        Op::Get { .. } => format!("Get({key})"),
+        Op::Delete { .. } => format!("Del({key})"),
+    };
+    format!("{kind} -> {res} [{}-{}]", rec.invoke_tick, ret)
+}
+
+fn write_single_key_lane(
+    svg: &mut String,
+    key: &[u8],
+    records: &[&OpRecord],
+    lane_top: f64,
+    max_tick: u64,
+    is_offending: bool,
+    witness_ids: &BTreeSet<usize>,
+) {
+    if is_offending {
+        let _ = writeln!(
+            svg,
+            "<rect x=\"{X_LEFT:.1}\" y=\"{lane_top:.1}\" width=\"{PLOT_W:.1}\" height=\"{KEY_LANE_H:.1}\" fill=\"#f87171\" fill-opacity=\"0.09\" stroke=\"#f87171\" stroke-opacity=\"0.35\"/>"
+        );
+    } else {
+        let _ = writeln!(
+            svg,
+            "<line x1=\"{X_LEFT:.1}\" y1=\"{:.1}\" x2=\"{X_RIGHT:.1}\" y2=\"{:.1}\" stroke=\"#1b2028\"/>",
+            lane_top + KEY_LANE_H,
+            lane_top + KEY_LANE_H
+        );
+    }
+    let key_text = escape_html(&String::from_utf8_lossy(key));
+    let label_color = if is_offending { "#f87171" } else { "#8b949e" };
     let _ = writeln!(
         svg,
-        "<text x=\"20\" y=\"{:.1}\" fill=\"#c9d1d9\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"11\" font-weight=\"600\">clients</text>",
-        client_cy + 4.0
+        "<text x=\"20\" y=\"{:.1}\" fill=\"{label_color}\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"10\" font-weight=\"600\">key:{key_text}{}</text>",
+        lane_top + 19.0,
+        if is_offending { " !" } else { "" }
     );
-    let _ = writeln!(
-        svg,
-        "<line x1=\"{X_LEFT:.1}\" y1=\"{client_cy:.1}\" x2=\"{X_RIGHT:.1}\" y2=\"{client_cy:.1}\" stroke=\"#21262d\"/>"
-    );
-    for rec in report.history.records().iter().take(180) {
+
+    let mut track_ends: Vec<u64> = Vec::new();
+    for rec in records {
+        let end_tick = rec.return_tick.unwrap_or(max_tick);
+        let mut chosen = None;
+        for (idx, last_end) in track_ends.iter_mut().enumerate() {
+            if *last_end < rec.invoke_tick {
+                *last_end = end_tick;
+                chosen = Some(idx);
+                break;
+            }
+        }
+        let track = match chosen {
+            Some(idx) => idx,
+            None if track_ends.len() < 4 => {
+                track_ends.push(end_tick);
+                track_ends.len() - 1
+            }
+            None => rec.id % 4,
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "sub-track index 0..4 fits exact f64 representation"
+        )]
+        let sy = (track as f64).mul_add(6.0, lane_top + 6.0);
         let sx = tick_to_x(rec.invoke_tick, max_tick);
-        let color = match rec.op {
-            Op::Put { .. } => "#38bdf8",
-            Op::Get { .. } => "#34d399",
-            Op::Delete { .. } => "#f472b6",
+        let title = escape_html(&op_label(rec));
+        let in_witness = is_offending && witness_ids.contains(&rec.id);
+        let base_color = if in_witness {
+            "#f87171"
+        } else if matches!(rec.result, Some(OpResult::Error(_))) {
+            "#fbbf24"
+        } else {
+            match rec.op {
+                Op::Put { .. } => "#38bdf8",
+                Op::Get { .. } => "#34d399",
+                Op::Delete { .. } => "#f472b6",
+            }
         };
         if let Some(ret) = rec.return_tick {
             let ex = tick_to_x(ret, max_tick);
+            let w = (ex - sx).max(3.0);
+            let h = if in_witness { 4.2 } else { 3.2 };
             let _ = writeln!(
                 svg,
-                "<line x1=\"{sx:.1}\" y1=\"{client_cy:.1}\" x2=\"{:.1}\" y2=\"{client_cy:.1}\" stroke=\"{color}\" stroke-width=\"2.5\" stroke-opacity=\"0.75\"/>",
-                ex.max(sx + 1.5)
+                "<rect x=\"{sx:.1}\" y=\"{sy:.1}\" width=\"{w:.1}\" height=\"{h:.1}\" rx=\"1.5\" fill=\"{base_color}\"><title>{title}</title></rect>"
             );
         } else {
             let _ = writeln!(
                 svg,
-                "<circle cx=\"{sx:.1}\" cy=\"{client_cy:.1}\" r=\"2.2\" fill=\"#6e7681\"/>"
+                "<circle cx=\"{sx:.1}\" cy=\"{:.1}\" r=\"2.0\" fill=\"#6e7681\"><title>{title}</title></circle>",
+                sy + 1.5
             );
+        }
+    }
+}
+
+fn write_client_lanes_and_footer(
+    svg: &mut String,
+    report: &RunReport,
+    groups: &[(Vec<u8>, Vec<&OpRecord>)],
+    client_top: f64,
+    svg_h: f64,
+) {
+    let max_tick = report.ticks_run.max(1);
+    let (bad_key, witness_ids): (Option<&[u8]>, BTreeSet<usize>) = match &report.verdict {
+        Verdict::NotLinearizable { key, witness, .. } => {
+            (Some(key.as_slice()), witness.iter().map(|w| w.id).collect())
+        }
+        _ => (None, BTreeSet::new()),
+    };
+
+    if groups.is_empty() {
+        let _ = writeln!(
+            svg,
+            "<text x=\"20\" y=\"{:.1}\" fill=\"#6e7681\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"10\">clients: none</text>",
+            client_top + 20.0
+        );
+    } else {
+        for (idx, (key, recs)) in groups.iter().enumerate() {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "key lane index <= 6 fits exact f64 representation"
+            )]
+            let lane_top = (idx as f64).mul_add(KEY_LANE_H, client_top);
+            let is_bad = bad_key.is_some_and(|bk| bk == key.as_slice());
+            write_single_key_lane(svg, key, recs, lane_top, max_tick, is_bad, &witness_ids);
         }
     }
     let _ = writeln!(
         svg,
-        "<text x=\"20\" y=\"{:.1}\" fill=\"#8b949e\" font-family=\"ui-sans-serif,system-ui,sans-serif\" font-size=\"10\">Legend: blue bar = leader tenure · red dot = crash · green dot = restart · orange diamond = frame bit-flip · purple dot = clock jump · cyan/green/pink bars = Put/Get/Delete spans</text>",
+        "<text x=\"20\" y=\"{:.1}\" fill=\"#8b949e\" font-family=\"ui-sans-serif,system-ui,sans-serif\" font-size=\"10\">Legend: cyan bar = leader tenure · amber band = partition cut · violet sq = snapshot · red dot = crash · green dot = restart · Porcupine tracks: Put/Get/Del, red = failing witness</text>",
         svg_h - 10.0
     );
     svg.push_str("</svg>\n");
@@ -432,20 +706,61 @@ fn write_client_lane_and_footer(svg: &mut String, report: &RunReport, client_top
 pub fn render_trace_svg(report: &RunReport) -> String {
     let (healing_tick, events, nodes) = parse_trace_events(report);
     let node_list: Vec<NodeId> = nodes.into_iter().collect();
+    let key_groups = ordered_key_groups(report);
+    let key_lanes = key_groups.len().max(1);
 
     let lanes_top = HEADER_H + CLOCK_STRIP_H;
     #[expect(
         clippy::cast_precision_loss,
-        reason = "node count fits exact integer representation in f64"
+        reason = "small lane counts fit exact integer representation in f64"
     )]
     let client_top = (node_list.len() as f64).mul_add(LANE_H, lanes_top);
-    let svg_h = client_top + CLIENT_LANE_H + FOOTER_H;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "key lane count <= 6 fits exact f64 representation"
+    )]
+    let client_bottom = (key_lanes as f64).mul_add(KEY_LANE_H, client_top);
+    let svg_h = client_bottom + FOOTER_H;
 
-    let mut svg = String::with_capacity(4096);
-    write_svg_header_and_phases(&mut svg, report, healing_tick, client_top, svg_h);
+    let mut svg = String::with_capacity(6144);
+    write_svg_header_and_phases(&mut svg, report, healing_tick, client_bottom, svg_h);
     write_clock_and_node_lanes(&mut svg, report, &events, &node_list);
-    write_client_lane_and_footer(&mut svg, report, client_top, svg_h);
+    write_client_lanes_and_footer(&mut svg, report, &key_groups, client_top, svg_h);
     svg
+}
+
+fn render_alert_html(report: &RunReport) -> String {
+    let mut alert_html = String::new();
+    if let Some(violation) = &report.oracle_failure {
+        let _ = write!(
+            alert_html,
+            "<div class=\"card\" style=\"border-color:#f87171;background:rgba(248,113,113,0.08);\"><div class=\"k\" style=\"color:#f87171;\">Safety Oracle Violation ({})</div><div class=\"v\">{}</div></div>",
+            escape_html(violation.oracle),
+            escape_html(&violation.detail)
+        );
+    } else if let Verdict::NotLinearizable {
+        key,
+        prefix_len,
+        witness,
+    } = &report.verdict
+    {
+        let key_str = escape_html(&String::from_utf8_lossy(key));
+        let ops_preview: String = witness
+            .iter()
+            .rev()
+            .take(6)
+            .rev()
+            .map(op_label)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let _ = write!(
+            alert_html,
+            "<div class=\"card\" style=\"border-color:#f87171;background:rgba(248,113,113,0.08);\"><div class=\"k\" style=\"color:#f87171;\">Linearizability Counterexample (key={key_str}, minimal_prefix={prefix_len}, ops={})</div><div class=\"v\">{}</div></div>",
+            witness.len(),
+            escape_html(&ops_preview)
+        );
+    }
+    alert_html
 }
 
 /// Render a standalone single-file HTML trace report for one `simraft-sim` run.
@@ -490,6 +805,7 @@ pub fn render_trace_html(report: &RunReport) -> String {
 
     let trace_escaped = escape_html(&report.trace.render());
     let digest_escaped = escape_html(&report.state_digest);
+    let alert_html = render_alert_html(report);
 
     format!(
         "<!DOCTYPE html>
@@ -532,6 +848,7 @@ pub fn render_trace_html(report: &RunReport) -> String {
     <div class=\"card\"><div class=\"k\">Virtual Ticks</div><div class=\"v\">{ticks} (max commit {max_lat}t)</div></div>
     <div class=\"card\"><div class=\"k\">Client History</div><div class=\"v\">{completed_ops}/{total_ops} done ({ok_ops} ok)</div></div>
   </div>
+  {alert_html}
   <div class=\"card svg-box\">{svg}</div>
   <div class=\"cols\">
     <div class=\"card\"><h2>Leadership Tenures</h2><table><thead><tr><th>Tick</th><th>Leader</th><th>Term</th></tr></thead><tbody>{leaders_rows}</tbody></table></div>

@@ -163,7 +163,9 @@ impl Driver {
             detail: format!("this node's own snapshot payload does not decode: {e}"),
         })?;
         self.store.write_snapshot(&meta, &data)?;
-        self.machine.install_snapshot(parts);
+        if parts.last_included_index > self.machine.last_applied() {
+            self.machine.install_snapshot(parts);
+        }
         self.step(Event::SnapshotLoaded {
             meta: meta.clone(),
             data,
@@ -213,7 +215,9 @@ impl Driver {
                     detail: format!("a snapshot payload from the core does not decode: {e}"),
                 })?;
                 self.store.write_snapshot(&meta, &data)?;
-                self.machine.install_snapshot(parts);
+                if parts.last_included_index > self.machine.last_applied() {
+                    self.machine.install_snapshot(parts);
+                }
                 queue.push_back(Event::SnapshotPersisted { meta });
             }
             Action::LoadSnapshot { meta } => {

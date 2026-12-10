@@ -3,69 +3,313 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>simraft-kv WASM Chaos & Linearizability Playground</title>
+<title>simraft-kv WASM Chaos &amp; Live Cluster Playground</title>
 <style>
-  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --ok: #34d399; --err: #f87171; }
+  :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --ok: #34d399; --err: #f87171; --warn: #fbbf24; }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 20px; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  .wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  body { margin: 0; padding: 18px; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; line-height: 1.45; }
+  .wrap { max-width: 1020px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .tab-btn { background: var(--card); border: 1px solid var(--border); color: var(--muted); padding: 7px 14px; border-radius: 6px; cursor: pointer; font: 600 13px ui-sans-serif, system-ui, sans-serif; }
+  .tab-btn.active { background: #1f6feb; border-color: #388bfd; color: #fff; }
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+  .preset { background: var(--card); border: 1px solid var(--border); color: var(--fg); padding: 6px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; }
+  .preset.ok-pill { border-color: rgba(52, 211, 153, 0.45); }
+  .preset.bug-pill { border-color: rgba(248, 113, 113, 0.45); }
+  .preset.active { outline: 2px solid var(--accent); }
   .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
   input, select, button { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: #010409; color: var(--fg); }
-  button { background: #1f6feb; border-color: #388bfd; font-weight: 600; cursor: pointer; }
+  button.primary { background: #1f6feb; border-color: #388bfd; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: 0.55; cursor: progress; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-  .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-  .v { margin-top: 3px; font: 13px ui-monospace, Menlo, monospace; word-break: break-all; }
+  .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .v { margin-top: 3px; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .alert { border-radius: 8px; padding: 10px 12px; font-size: 13px; border: 1px solid var(--border); background: var(--card); }
+  .alert.err { border-color: var(--err); background: rgba(248, 113, 113, 0.08); }
+  .alert.ok { border-color: var(--ok); background: rgba(52, 211, 153, 0.07); }
+  .alert.warn { border-color: var(--warn); background: rgba(251, 191, 36, 0.08); }
+  .repro { display: flex; gap: 8px; align-items: center; justify-content: space-between; background: #010409; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font: 12px ui-monospace, Menlo, monospace; }
+  .repro code { overflow-x: auto; white-space: nowrap; }
   #svgHost svg { width: 100%; height: auto; display: block; }
-  pre { margin: 0; max-height: 260px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; background: #010409; padding: 12px; border-radius: 6px; border: 1px solid var(--border); }
+  pre { margin: 0; max-height: 260px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; background: #010409; padding: 10px; border-radius: 6px; border: 1px solid var(--border); }
+  .nodes-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .node-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .node-card.node-part { border-color: var(--warn); box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.35); }
+  .node-head { display: flex; align-items: center; gap: 6px; }
+  .pill { font: 700 10px ui-monospace, Menlo, monospace; padding: 2px 6px; border-radius: 4px; text-transform: uppercase; }
+  .role-leader { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+  .role-foll { background: rgba(139, 148, 158, 0.2); color: #c9d1d9; }
+  .role-cand { background: rgba(251, 191, 36, 0.2); color: #fcd34d; }
+  .role-crashed { background: rgba(248, 113, 113, 0.22); color: #fca5a5; }
+  .pill-part { background: rgba(251, 191, 36, 0.2); color: #fcd34d; }
+  .node-meta { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .node-kv { font: 12px ui-monospace, Menlo, monospace; background: #010409; border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; min-height: 28px; }
+  .node-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .node-btns button { font-size: 11px; padding: 4px 8px; cursor: pointer; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="bar">
-    <label>Seed <input id="seed" type="number" value="912" min="0" max="4294967295"></label>
-    <label>Nodes <input id="nodes" type="number" value="3" min="1" max="7"></label>
-    <label>Ticks <input id="ticks" type="number" value="8000" min="500" max="20000" step="500"></label>
-    <label>Faults <select id="chaos"><option value="1" selected>Chaos (--chaos)</option><option value="0">Clean (no faults)</option></select></label>
-    <button id="runBtn" type="button" disabled>Loading WASM...</button>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="sim" type="button">Chaos &amp; Bug-Hunt Swimlane</button>
+    <button class="tab-btn" data-tab="live" type="button">Interactive Live Cluster</button>
   </div>
-  <div class="grid">
-    <div class="card"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
-    <div class="card"><div class="k">Convergence</div><div class="v" id="conv">-</div></div>
-    <div class="card"><div class="k">Operations</div><div class="v" id="ops">-</div></div>
-    <div class="card"><div class="k">SHA-256 Digest</div><div class="v" id="digest">-</div></div>
+
+  <div id="tab-sim" class="panel active">
+    <div class="presets">
+      <button class="preset ok-pill active" data-preset="healthy-chaos" data-seed="912" data-nodes="3" data-ticks="8000" data-chaos="1" data-bug="none" type="button">Healthy Chaos (seed 912)</button>
+      <button class="preset bug-pill" data-preset="bug-stale-read" data-seed="23" data-nodes="3" data-ticks="8000" data-chaos="1" data-bug="stale-local-read" type="button">Bug: Stale Local Read</button>
+      <button class="preset bug-pill" data-preset="bug-figure8" data-seed="7" data-nodes="5" data-ticks="7000" data-chaos="0" data-bug="figure8-commit" type="button">Bug: Figure-8 Commit</button>
+      <button class="preset bug-pill" data-preset="bug-fsync" data-seed="35" data-nodes="3" data-ticks="8000" data-chaos="1" data-bug="respond-before-fsync" type="button">Bug: Respond Before Fsync</button>
+      <button class="preset bug-pill" data-preset="bug-skip-prevote" data-seed="51" data-nodes="3" data-ticks="7000" data-chaos="0" data-bug="skip-prevote" type="button">Bug: Skip Pre-Vote</button>
+    </div>
+
+    <div class="bar">
+      <label>64-bit Seed <input id="seed" type="text" value="912" style="width:170px"></label>
+      <label>Nodes <input id="nodes" type="number" value="3" min="1" max="9" style="width:72px"></label>
+      <label>Ticks <input id="ticks" type="number" value="8000" min="500" max="20000" step="500" style="width:92px"></label>
+      <label>Faults <select id="chaos"><option value="1" selected>Chaos (--chaos)</option><option value="0">Clean (no faults)</option></select></label>
+      <label>Bug Profile
+        <select id="bugProfile">
+          <option value="none" selected>none (correct Raft)</option>
+          <option value="stale-local-read">stale-local-read</option>
+          <option value="figure8-commit">figure8-commit</option>
+          <option value="respond-before-fsync">respond-before-fsync</option>
+          <option value="skip-prevote">skip-prevote</option>
+        </select>
+      </label>
+      <button id="runBtn" class="primary" type="button" disabled>Loading WASM...</button>
+    </div>
+
+    <div class="grid">
+      <div class="card"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
+      <div class="card"><div class="k">Convergence &amp; Terms</div><div class="v" id="conv">-</div></div>
+      <div class="card"><div class="k">Operations &amp; Latency</div><div class="v" id="ops">-</div></div>
+      <div class="card"><div class="k">SHA-256 Digest</div><div class="v" id="digest">-</div></div>
+    </div>
+
+    <div id="alertBox" class="alert" style="display:none"></div>
+
+    <div class="repro">
+      <code id="cliRepro">simraft-sim --seed 912 --seeds 1 --nodes 3 --ticks 8000 --chaos --trace</code>
+      <button id="copyBtn" type="button">Copy CLI</button>
+    </div>
+
+    <div class="card" id="svgHost"></div>
+    <details class="card">
+      <summary class="k" style="cursor:pointer">Deterministic Event Trace</summary>
+      <pre id="trace" style="margin-top:8px"></pre>
+    </details>
   </div>
-  <div class="card" id="svgHost"></div>
-  <div class="card"><pre id="trace"></pre></div>
+
+  <div id="tab-live" class="panel">
+    <div class="alert warn">
+      Try: <strong>Step +800</strong> -> <strong>Propose Put</strong> (<code>k=v1</code>) -> <strong>Isolate</strong> Leader -> <strong>Step +800</strong> -> <strong>Propose Put</strong> (<code>k=v2</code>) -> switch Bug Profile to <strong>stale-local-read</strong> -> click <strong>ReadKey</strong> on the isolated leader.
+    </div>
+    <div class="bar">
+      <label>Nodes <select id="liveNodes"><option value="3" selected>3 voters</option><option value="5">5 voters</option></select></label>
+      <label>Bug Profile
+        <select id="liveBug">
+          <option value="none" selected>none (correct Raft)</option>
+          <option value="stale-local-read">stale-local-read</option>
+          <option value="respond-before-fsync">respond-before-fsync</option>
+          <option value="skip-prevote">skip-prevote</option>
+        </select>
+      </label>
+      <button id="liveReset" type="button">Reset Cluster</button>
+      <button class="primary live-step" data-ticks="50" type="button">Step +50</button>
+      <button class="primary live-step" data-ticks="250" type="button">Step +250</button>
+      <button class="primary live-step" data-ticks="800" type="button">Step +800</button>
+    </div>
+    <div class="bar">
+      <label>Key <input id="liveKey" type="text" value="k" style="width:110px"></label>
+      <label>Value <input id="liveVal" type="text" value="v1" style="width:110px"></label>
+      <button id="livePut" class="primary" type="button">Propose Put</button>
+      <button id="liveGet" type="button">ReadIndex Get (Leader)</button>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="k">Virtual Clock</div><div class="v" id="liveClock">t=0</div></div>
+      <div class="card"><div class="k">Safety Oracles (S-01..S-05)</div><div class="v" id="liveOracle">-</div></div>
+      <div class="card"><div class="k">Linearizability (R-05)</div><div class="v" id="liveVerdict">-</div></div>
+    </div>
+    <div id="cardsHost" class="nodes-grid"></div>
+    <div class="card">
+      <div class="k">Live Cluster Events</div>
+      <pre id="liveEvents" style="margin-top:8px;max-height:180px"></pre>
+    </div>
+  </div>
 </div>
+
 <script type="module">
-  import init, { run_chaos_sim } from "./pkg/simraft_playground.js";
-  const btn = document.getElementById("runBtn");
-  function runOnce() {
-    const seed = Number(document.getElementById("seed").value) >>> 0;
-    const nodes = Number(document.getElementById("nodes").value) >>> 0;
-    const ticks = Number(document.getElementById("ticks").value) >>> 0;
-    const chaos = document.getElementById("chaos").value === "1";
-    const res = JSON.parse(run_chaos_sim(seed, nodes, ticks, chaos));
-    const vEl = document.getElementById("verdict");
+  const $ = (id) => document.getElementById(id);
+  const pkgUrl = new URL("./pkg/simraft_playground.js", window.location.href).href;
+  let activePreset = "healthy-chaos";
+  let runWorker = null;
+  let fallbackMod = null;
+  let liveCluster = null;
+
+  function renderSimResult(res) {
+    const btn = $("runBtn");
+    btn.disabled = false;
+    btn.textContent = "Run Simulation";
+    if (res.error) {
+      $("alertBox").style.display = "block";
+      $("alertBox").className = "alert err";
+      $("alertBox").textContent = res.error;
+      return;
+    }
+    const vEl = $("verdict");
     vEl.textContent = `${res.passed ? "PASS" : "FAIL"} (${res.verdict})`;
     vEl.style.color = res.passed ? "var(--ok)" : "var(--err)";
-    document.getElementById("conv").textContent = `log=${res.converged} leader=${res.leader_converged} (${res.ticks}t)`;
-    document.getElementById("ops").textContent = `${res.ops_completed}/${res.ops_total} (max ${res.max_commit_latency_ticks}t)`;
-    document.getElementById("digest").textContent = res.digest;
-    document.getElementById("svgHost").innerHTML = res.svg;
-    document.getElementById("trace").textContent = res.trace;
+    $("conv").textContent = `log=${res.converged} leader=${res.leader_converged} · max T${res.max_term} · ${res.step_downs} step-downs`;
+    $("ops").textContent = `${res.ops_completed}/${res.ops_total} ops (max ${res.max_commit_latency_ticks}t · ${res.ticks}t run)`;
+    $("digest").textContent = res.digest;
+    $("cliRepro").textContent = res.cli_repro;
+    $("svgHost").innerHTML = res.svg;
+    $("trace").textContent = res.trace;
+
+    const ab = $("alertBox");
+    if (res.oracle_failure) {
+      ab.style.display = "block";
+      ab.className = "alert err";
+      ab.textContent = `Safety Oracle Caught Violation: ${res.oracle_failure}`;
+    } else if (res.witness_summary) {
+      ab.style.display = "block";
+      ab.className = "alert err";
+      ab.textContent = `Linearizability Counterexample: ${res.witness_summary}`;
+    } else if (res.comparison_note) {
+      ab.style.display = "block";
+      ab.className = "alert warn";
+      ab.textContent = res.comparison_note;
+    } else if (res.passed) {
+      ab.style.display = "block";
+      ab.className = "alert ok";
+      ab.textContent = "All S-01..S-05 safety oracles, H-02 convergence checks, and Wing & Gong linearizability passed.";
+    } else {
+      ab.style.display = "none";
+    }
   }
-  init().then(() => {
-    btn.disabled = false;
-    btn.textContent = "Run Seed";
-    btn.addEventListener("click", runOnce);
-    runOnce();
-  }).catch((err) => {
-    btn.textContent = "WASM unavailable";
-    document.getElementById("trace").textContent = String(err);
+
+  function triggerSim() {
+    const payload = {
+      seedStr: $("seed").value,
+      nodes: Number($("nodes").value) >>> 0,
+      ticks: Number($("ticks").value) >>> 0,
+      chaos: $("chaos").value === "1",
+      bugProfile: $("bugProfile").value,
+      preset: activePreset,
+    };
+    $("runBtn").disabled = true;
+    $("runBtn").textContent = "Running in WASM...";
+    if (runWorker) {
+      runWorker.postMessage(payload);
+    } else if (fallbackMod) {
+      renderSimResult(JSON.parse(fallbackMod.run_sim_json(
+        payload.seedStr, payload.nodes, payload.ticks, payload.chaos, payload.bugProfile, payload.preset
+      )));
+    }
+  }
+
+  function renderLiveState() {
+    if (!liveCluster) return;
+    const st = JSON.parse(liveCluster.state_json());
+    $("liveClock").textContent = `t=${st.now} · ops=${st.ops_total} · bug=${st.bug_profile}`;
+    $("liveOracle").textContent = st.oracle;
+    $("liveOracle").style.color = st.oracle.startsWith("clean") ? "var(--ok)" : "var(--err)";
+    $("liveVerdict").textContent = st.verdict_detail ? `${st.verdict} (${st.verdict_detail})` : st.verdict;
+    $("liveVerdict").style.color = st.verdict === "Linearizable" ? "var(--ok)" : "var(--err)";
+    $("cardsHost").innerHTML = st.cards_html;
+    $("liveEvents").textContent = st.events;
+  }
+
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn, .panel").forEach((el) => el.classList.remove("active"));
+      b.classList.add("active");
+      $("tab-" + b.dataset.tab).classList.add("active");
+    });
+  });
+
+  document.querySelectorAll(".preset").forEach((p) => {
+    p.addEventListener("click", () => {
+      document.querySelectorAll(".preset").forEach((el) => el.classList.remove("active"));
+      p.classList.add("active");
+      activePreset = p.dataset.preset;
+      $("seed").value = p.dataset.seed;
+      $("nodes").value = p.dataset.nodes;
+      $("ticks").value = p.dataset.ticks;
+      $("chaos").value = p.dataset.chaos;
+      $("bugProfile").value = p.dataset.bug;
+      triggerSim();
+    });
+  });
+
+  ["seed", "nodes", "ticks", "chaos", "bugProfile"].forEach((id) => {
+    $(id).addEventListener("change", () => {
+      activePreset = "custom";
+      document.querySelectorAll(".preset").forEach((el) => el.classList.remove("active"));
+    });
+  });
+  $("runBtn").addEventListener("click", triggerSim);
+  $("copyBtn").addEventListener("click", () => navigator.clipboard?.writeText($("cliRepro").textContent));
+
+  $("cardsHost").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn || !liveCluster) return;
+    const node = Number(btn.dataset.node) >>> 0;
+    const act = btn.dataset.act;
+    if (act === "crash") liveCluster.crash_node(node);
+    else if (act === "restart") liveCluster.restart_node(node);
+    else if (act === "part") liveCluster.toggle_partition(node);
+    else if (act === "get-node") liveCluster.propose_get(node, $("liveKey").value || "k");
+    renderLiveState();
+  });
+  document.querySelectorAll(".live-step").forEach((b) => {
+    b.addEventListener("click", () => { if (liveCluster) { liveCluster.step_ticks(Number(b.dataset.ticks)); renderLiveState(); } });
+  });
+  $("livePut").addEventListener("click", () => {
+    if (liveCluster) { liveCluster.propose_put($("liveKey").value || "k", $("liveVal").value || "v"); renderLiveState(); }
+  });
+  $("liveGet").addEventListener("click", () => {
+    if (liveCluster) { liveCluster.propose_get(0, $("liveKey").value || "k"); renderLiveState(); }
+  });
+  $("liveBug").addEventListener("change", () => {
+    if (liveCluster) { liveCluster.set_bug_profile($("liveBug").value); renderLiveState(); }
+  });
+  $("liveReset").addEventListener("click", () => {
+    if (liveCluster) { liveCluster.reset(Number($("liveNodes").value), "42", $("liveBug").value); renderLiveState(); }
+  });
+
+  async function boot() {
+    const mod = await import("./pkg/simraft_playground.js");
+    await mod.default();
+    fallbackMod = mod;
+    liveCluster = new mod.InteractiveCluster(Number($("liveNodes").value), "42", $("liveBug").value);
+    renderLiveState();
+    try {
+      const code = `import init, { run_sim_json } from ${JSON.stringify(pkgUrl)};
+        let ready = init();
+        self.onmessage = async (e) => {
+          await ready;
+          const d = e.data;
+          self.postMessage(run_sim_json(d.seedStr, d.nodes, d.ticks, d.chaos, d.bugProfile, d.preset));
+        };`;
+      const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
+      worker.onmessage = (e) => renderSimResult(JSON.parse(e.data));
+      worker.onerror = () => { runWorker = null; };
+      runWorker = worker;
+    } catch (_) {
+      runWorker = null;
+    }
+    triggerSim();
+  }
+  boot().catch((err) => {
+    $("runBtn").textContent = "WASM unavailable";
+    $("trace").textContent = String(err);
   });
 </script>
 </body>

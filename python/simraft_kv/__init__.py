@@ -763,6 +763,13 @@ def version(*, binary: PathInput | None = None) -> str:
 
 _SUPPORTED_SHELLS = ("bash", "zsh", "fish", "powershell")
 _SUPPORTED_TOOLS = ("simraft-sim", "simraft-node")
+_SUPPORTED_BUGS = (
+    "none",
+    "figure8-commit",
+    "stale-local-read",
+    "respond-before-fsync",
+    "skip-prevote",
+)
 
 
 def completions(
@@ -823,17 +830,32 @@ def _parse_seed_report(raw_json: str) -> SeedReport:
     )
 
 
+def _validate_bug_profile(inject_bug: str | None) -> str | None:
+    if inject_bug is None:
+        return None
+    if not isinstance(inject_bug, str):
+        raise TypeError(f"inject_bug must be str or None, got {type(inject_bug).__name__}")
+    normalized = inject_bug.strip().lower()
+    if normalized not in _SUPPORTED_BUGS:
+        raise ValueError(
+            f"unsupported inject_bug {inject_bug!r}; expected one of {', '.join(_SUPPORTED_BUGS)}"
+        )
+    return normalized
+
+
 def simulate(
     *,
     seed: int = 0,
     seeds: int = 1,
     chaos: bool = False,
+    inject_bug: str | None = None,
     nodes: int = 3,
     ticks: int = 8_000,
     check: bool = True,
     binary: PathInput | None = None,
 ) -> SweepSummary:
     """Run ``simraft-sim --json`` across ``seeds`` consecutive seeds."""
+    bug = _validate_bug_profile(inject_bug)
     exe = find_binary(binary)
     cmd = [
         str(exe),
@@ -849,6 +871,8 @@ def simulate(
     ]
     if chaos:
         cmd.append("--chaos")
+    if bug is not None:
+        cmd.extend(["--inject-bug", bug])
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -878,11 +902,13 @@ def replay_trace(
     *,
     seed: int,
     chaos: bool = False,
+    inject_bug: str | None = None,
     nodes: int = 3,
     ticks: int = 8_000,
     binary: PathInput | None = None,
 ) -> tuple[SeedReport, str]:
     """Run one seed with ``--json --trace`` and return ``(SeedReport, trace_text)``."""
+    bug = _validate_bug_profile(inject_bug)
     exe = find_binary(binary)
     cmd = [
         str(exe),
@@ -899,6 +925,8 @@ def replay_trace(
     ]
     if chaos:
         cmd.append("--chaos")
+    if bug is not None:
+        cmd.extend(["--inject-bug", bug])
     proc = subprocess.run(
         cmd,
         capture_output=True,

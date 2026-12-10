@@ -100,10 +100,3 @@ Two seeds are pinned as regression tests because each one exposed a real bug in 
 
 - Seed 912 ([`regression_seed_912.rs`](../simraft-sim/tests/regression_seed_912.rs)) showed the leader append only oracle comparing a node's log against a snapshot kept from an earlier leadership term. The oracle now forgets that snapshot as soon as the node is seen as a non leader.
 - Seed 15623 ([`regression_seed_15623.rs`](../simraft-sim/tests/regression_seed_15623.rs)) showed the harness recording a write as acknowledged before any state machine had produced an outcome for it, which made a correct cluster look non linearizable. The harness now waits for the real outcome.
-
-## Talking points
-
-- Why sans I/O makes consensus testable, and what the driver has to promise in return (persist before respond, see [FAQ.md](FAQ.md)).
-- Why `ReadIndex` instead of leader leases, and what that costs (see [ARCHITECTURE.md](ARCHITECTURE.md) section 8).
-- Why a failing seed is a better bug report than a stack trace.
-- Where simulation stops and the TCP node takes over, and why both share one codec.

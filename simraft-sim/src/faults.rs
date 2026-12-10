@@ -63,6 +63,13 @@ pub enum ScriptedOp {
     },
     /// Jump the virtual clock forward by this many ticks at once.
     JumpClock(u64),
+    /// Advance one node's local clock offset relative to global virtual time.
+    SkewClock {
+        /// The node whose local clock jumps forward.
+        node: NodeId,
+        /// The additional clock offset in ticks.
+        delta: u64,
+    },
 }
 
 /// The fault knobs of a run. All rates are per mille.
@@ -82,12 +89,22 @@ pub struct FaultConfig {
     pub latency_min: u64,
     /// The top of the chaos latency range.
     pub latency_max: u64,
+    /// Upper bound on fsync completion delay during the chaos phase,
+    /// in ticks (`1` means fixed 1-tick fsync without jitter).
+    pub fsync_delay_max: u64,
     /// Per-node, per-tick crash probability during the chaos phase.
     pub crash_per_mille: u64,
     /// Per-tick clock jump probability during the chaos phase.
     pub clock_jump_per_mille: u64,
     /// The largest single clock jump, in ticks.
     pub max_clock_jump: u64,
+    /// Per-node, per-tick local clock skew probability during the chaos phase.
+    pub node_clock_skew_per_mille: u64,
+    /// Maximum local clock skew jump applied to a single node, in ticks.
+    pub max_node_clock_skew: u64,
+    /// Per-crash probability that the crashing node's durable snapshot
+    /// suffers a one-byte bit-flip tested on restart (`H-06`).
+    pub snapshot_corrupt_on_crash_per_mille: u64,
     /// The directed partitions in force (their spans decide when).
     pub partitions: Vec<DirectedCut>,
 }
@@ -100,9 +117,13 @@ impl Default for FaultConfig {
             corrupt_per_mille: 0,
             latency_min: 1,
             latency_max: 10,
+            fsync_delay_max: 1,
             crash_per_mille: 1,
             clock_jump_per_mille: 2,
             max_clock_jump: 5_000,
+            node_clock_skew_per_mille: 0,
+            max_node_clock_skew: 0,
+            snapshot_corrupt_on_crash_per_mille: 0,
             partitions: Vec::new(),
         }
     }
@@ -119,9 +140,13 @@ impl FaultConfig {
             corrupt_per_mille: 0,
             latency_min: 1,
             latency_max: 1,
+            fsync_delay_max: 1,
             crash_per_mille: 0,
             clock_jump_per_mille: 0,
             max_clock_jump: 0,
+            node_clock_skew_per_mille: 0,
+            max_node_clock_skew: 0,
+            snapshot_corrupt_on_crash_per_mille: 0,
             partitions: Vec::new(),
         }
     }
@@ -141,11 +166,11 @@ impl FaultConfig {
             let usable_end = chaos_ticks.saturating_sub(200);
             let mut cursor = 200_u64 + rng.next_below(250);
             for _ in 0..2 {
-                if cursor + 400 >= usable_end {
+                if cursor + 450 >= usable_end {
                     break;
                 }
-                let max_span = (usable_end - cursor).min(900);
-                let span = rng.range_inclusive(350.min(max_span), max_span);
+                let max_span = (usable_end - cursor).min(1_600);
+                let span = rng.range_inclusive(450.min(max_span), max_span);
                 let end = cursor + span;
                 let a = 1 + rng.next_below(n);
                 let mut b = 1 + rng.next_below(n - 1);
@@ -207,9 +232,13 @@ impl FaultConfig {
             corrupt_per_mille: 15,
             latency_min: 1,
             latency_max: 15,
+            fsync_delay_max: 8,
             crash_per_mille: 1,
             clock_jump_per_mille: 1,
             max_clock_jump: 2_000,
+            node_clock_skew_per_mille: 3,
+            max_node_clock_skew: 120,
+            snapshot_corrupt_on_crash_per_mille: 50,
             partitions,
         }
     }

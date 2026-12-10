@@ -27,14 +27,34 @@ fn generated_history() -> History {
     let mut history = History::new();
     let mut tick = 0_u64;
     let mut values: std::collections::BTreeMap<u64, Vec<u8>> = std::collections::BTreeMap::new();
-    for i in 0..100_000_u64 {
+    let mut i = 0_u64;
+    while i < 100_000 {
         let key_no = i % 64;
         let key = format!("key{key_no}").into_bytes();
-        tick += 10;
-        if i % 3 == 2 {
+        tick += 20;
+        if i % 8 == 7 && i + 1 < 100_000 {
+            // Overlapping concurrent pair on the same key: Put [tick, tick + 18]
+            // overlapping Get [tick + 4, tick + 14] seeing either previous or new value.
+            let prev = values.get(&key_no).cloned();
+            let value = format!("v{i}").into_bytes();
+            let put_id = history.invoke(
+                1,
+                tick,
+                Op::Put {
+                    key: key.clone(),
+                    value: value.clone(),
+                },
+            );
+            let get_id = history.invoke(2, tick + 4, Op::Get { key });
+            history.complete(get_id, tick + 14, OpResult::Value(prev));
+            history.complete(put_id, tick + 18, OpResult::Ack);
+            values.insert(key_no, value);
+            i += 2;
+        } else if i % 3 == 2 {
             let seen = values.get(&key_no).cloned();
             let id = history.invoke(1, tick, Op::Get { key });
             history.complete(id, tick + 5, OpResult::Value(seen));
+            i += 1;
         } else {
             let value = format!("v{i}").into_bytes();
             let id = history.invoke(
@@ -47,6 +67,7 @@ fn generated_history() -> History {
             );
             history.complete(id, tick + 5, OpResult::Ack);
             values.insert(key_no, value);
+            i += 1;
         }
     }
     history

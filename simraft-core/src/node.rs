@@ -13,7 +13,7 @@
 //! (invariant T-02).
 
 use crate::action::{Action, ClientResult, ConfigResult};
-use crate::config::Config;
+use crate::config::{BugProfile, Config};
 use crate::error::{ConfigError, ProtocolError};
 use crate::event::{Event, PersistKind};
 use crate::ids::{ClientId, LogIndex, NodeId, Term, Tick};
@@ -281,6 +281,17 @@ impl Node {
         self.config_state.last_config_index
     }
 
+    /// The node's active protocol bug profile (`BugProfile::None` in normal operation).
+    #[must_use]
+    pub const fn bug_profile(&self) -> BugProfile {
+        self.config.bug_profile
+    }
+
+    /// Update the active protocol bug profile (intended for interactive chaos labs).
+    pub const fn set_bug_profile(&mut self, profile: BugProfile) {
+        self.config.bug_profile = profile;
+    }
+
     /// The node's current best hint for the leader's identity.
     #[must_use]
     pub const fn leader_id(&self) -> Option<NodeId> {
@@ -452,6 +463,10 @@ impl Node {
         need_hard_gen: u64,
         need_entries_up_to: LogIndex,
     ) {
+        if self.config.bug_profile == BugProfile::RespondBeforeFsync {
+            out.push(action);
+            return;
+        }
         if need_hard_gen <= self.hard_gen_acked && need_entries_up_to <= self.entries_durable_up_to
         {
             out.push(action);
@@ -897,7 +912,12 @@ impl Node {
             Role::Follower | Role::PreCandidate | Role::Candidate => {
                 if self.now >= self.election_deadline && self.config_state.latest.is_voter(self.id)
                 {
-                    self.start_prevote(out);
+                    if self.config.bug_profile == BugProfile::SkipPreVote {
+                        self.prevote_term = self.current_term.next();
+                        self.start_election(out);
+                    } else {
+                        self.start_prevote(out);
+                    }
                 }
             }
         }
@@ -912,6 +932,14 @@ impl Node {
             out.push(Action::ReadRejected {
                 request_id,
                 leader: self.leader_id,
+            });
+            return;
+        }
+        if self.config.bug_profile == BugProfile::StaleLocalRead {
+            out.push(Action::ReadReady {
+                request_id,
+                key,
+                read_index: self.commit_index,
             });
             return;
         }
@@ -1339,7 +1367,9 @@ impl Node {
     /// for an entry from the leader's current term (the Figure 8 rule,
     /// invariant S-06), then propagate applies and the new commit.
     fn advance_commit(&mut self, out: &mut Vec<Action>) {
-        if self.hard_gen_acked < self.hard_gen_sent {
+        if self.config.bug_profile != BugProfile::RespondBeforeFsync
+            && self.hard_gen_acked < self.hard_gen_sent
+        {
             return;
         }
         let mut held: Vec<u64> = self
@@ -1349,7 +1379,11 @@ impl Node {
             .iter()
             .map(|&v| {
                 if v == self.id {
-                    self.entries_durable_up_to.0
+                    if self.config.bug_profile == BugProfile::RespondBeforeFsync {
+                        self.log.last_index().0
+                    } else {
+                        self.entries_durable_up_to.0
+                    }
                 } else {
                     self.progress.get(&v).map_or(0, |p| p.match_index.0)
                 }
@@ -1358,7 +1392,9 @@ impl Node {
         held.sort_unstable();
         let quorum = self.config_state.latest.quorum();
         let candidate = LogIndex(held[held.len() - quorum]);
-        if candidate > self.commit_index && self.log.term_at(candidate) == Some(self.current_term) {
+        let term_ok = self.config.bug_profile == BugProfile::Figure8Commit
+            || self.log.term_at(candidate) == Some(self.current_term);
+        if candidate > self.commit_index && term_ok {
             self.commit_index = candidate;
             self.emit_applies(out);
             self.try_release_reads(out);

@@ -132,6 +132,8 @@ dependencies = [
 name = "simraft-playground"
 version = "0.1.0"
 dependencies = [
+ "simraft-core",
+ "simraft-kv",
  "simraft-sim",
  "wasm-bindgen",
 ]

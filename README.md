@@ -140,13 +140,18 @@ pip install simraft-kv
 cargo install simraft-node simraft-sim
 ```
 
-### Run a deterministic `--chaos` sweep and replay any seed
+### Run a deterministic `--chaos` sweep and prove bug detection
 
-`simraft-sim --chaos` injects seeded packet drops/duplicates, variable latency, `15` per mille `"SRKV"` frame bit-flips, crashes that wipe volatile un-fsynced `SimDisk` state, virtual clock jumps, and asymmetric directed partitions, checking `S-01..S-05` after every event and running a memoized per-key Wing and Gong linearizability check (`R-05`) after bounded healing (`H-02`):
+`simraft-sim --chaos` injects seeded packet drops/duplicates, variable latency, `15` per mille `"SRKV"` frame bit-flips, crashes that wipe volatile un-fsynced `SimDisk` state, fsync jitter, per-node clock skew and jumps, and asymmetric directed partitions, checking `S-01..S-05` after every event and running a memoized per-key Wing and Gong linearizability check (`R-05`) after bounded healing (`H-02`):
 
 ```sh
 # Run 20 chaos seeds and emit one JSON verdict line per seed
 simraft-sim --seed 912 --seeds 20 --chaos --json
+
+# Prove the detector catches real Raft bugs on the exact same seed:
+simraft-sim --seed 23 --chaos --json                              # exit 0: passed=true, linearizable
+simraft-sim --seed 23 --chaos --inject-bug stale-local-read --json # exit 1: verdict=not_linearizable
+simraft-sim --seed 35 --chaos --inject-bug respond-before-fsync --json # exit 1: safety oracle failure
 
 # Replay a single seed byte-for-byte with full event trace output or HTML swimlane
 simraft-sim --seed 912 --seeds 1 --chaos --trace --trace-html seed-912.html
@@ -165,12 +170,12 @@ simraft-node serve --id 3 --data-dir /tmp/sr-3 \
   --member 1@127.0.0.1:7001 --member 2@127.0.0.1:7002 --member 3@127.0.0.1:7003 &
 
 simraft-node client --server 127.0.0.1:7001 put config/epoch 7
-simraft-node client --server 127.0.0.1:7002 status            # direct member inspection (no redirect)
 simraft-node client --server 127.0.0.1:7002 get config/epoch   # follower redirect -> linearizable ReadIndex read
 simraft-node client --server 127.0.0.1:7003 delete config/epoch
+simraft-node client --server 127.0.0.1:7002 status            # direct member inspection (no redirect)
 ```
 
-The three client calls print this output.
+The first three calls print these outputs (followed by `status`, which prints the contacted member's JSON `Node::stats` snapshot):
 
 ```text
 ok
@@ -206,7 +211,7 @@ Recorded Criterion and counting-allocator baselines (`simraft-core/benches/step_
 | --- | --- | --- |
 | Direct 3-node proposal + durability + commit round | `1.50 us` (~`668k` rounds/s) | In-memory `Node::step` loop across 3 voter instances. |
 | Follower 1-entry `AppendEntries` step | `76 ns` (`4` heap allocs) | Includes log append, `PersistEntries`, and response framing. |
-| Idle `Event::Tick` step | `0` heap allocations | Enforced by thread-local counting allocator gate (`L-03`). |
+| `Idle Event::Tick` step | `0` heap allocations | Enforced by thread-local counting allocator gate (`L-03`; election-timeout `Tick <= 4`). |
 | Scheduled CI chaos campaign | `100,000` seeds / week | `.github/workflows/weekly-sweep.yml` across `--chaos` fault matrix. |
 
 All wire and disk records use fixed little-endian headers, a `16 MiB` defensive payload ceiling (`E-01`), and explicit checksum domain tags (`"SRKV/frame/v1"`, `"SRKV/hard/v1"`, `"SRKV/log/v1"`, `"SRKV/snap/v1"`, `"simraft-kv/snapshot/v1"`).
