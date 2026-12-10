@@ -151,6 +151,7 @@
   let runWorker = null;
   let fallbackMod = null;
   let liveCluster = null;
+  let simSeq = 0;
 
   function renderSimResult(res) {
     const btn = $("runBtn");
@@ -165,8 +166,8 @@
     const vEl = $("verdict");
     vEl.textContent = `${res.passed ? "PASS" : "FAIL"} (${res.verdict})`;
     vEl.style.color = res.passed ? "var(--ok)" : "var(--err)";
-    $("conv").textContent = `log=${res.converged} leader=${res.leader_converged} · max T${res.max_term} · ${res.step_downs} step-downs`;
-    $("ops").textContent = `${res.ops_completed}/${res.ops_total} ops (max ${res.max_commit_latency_ticks}t · ${res.ticks}t run)`;
+    $("conv").innerHTML = `log=${res.converged} leader=${res.leader_converged} · <span style="white-space:nowrap">max T${res.max_term}</span> · <span style="white-space:nowrap">${res.step_downs} step-downs</span>`;
+    $("ops").innerHTML = `${res.ops_completed}/${res.ops_total} ops (max ${res.max_commit_latency_ticks}t · <span style="white-space:nowrap">${res.ticks}t run</span>)`;
     $("digest").textContent = res.digest;
     $("cliRepro").textContent = res.cli_repro;
     $("svgHost").innerHTML = res.svg;
@@ -195,7 +196,10 @@
   }
 
   function triggerSim() {
+    simSeq += 1;
+    const reqId = simSeq;
     const payload = {
+      reqId,
       seedStr: $("seed").value,
       nodes: Number($("nodes").value) >>> 0,
       ticks: Number($("ticks").value) >>> 0,
@@ -296,10 +300,13 @@
         self.onmessage = async (e) => {
           await ready;
           const d = e.data;
-          self.postMessage(run_sim_json(d.seedStr, d.nodes, d.ticks, d.chaos, d.bugProfile, d.preset));
+          self.postMessage({ reqId: d.reqId, json: run_sim_json(d.seedStr, d.nodes, d.ticks, d.chaos, d.bugProfile, d.preset) });
         };`;
       const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
-      worker.onmessage = (e) => renderSimResult(JSON.parse(e.data));
+      worker.onmessage = (e) => {
+        if (e.data && e.data.reqId !== simSeq) return;
+        renderSimResult(JSON.parse(e.data.json));
+      };
       worker.onerror = () => { runWorker = null; };
       runWorker = worker;
     } catch (_) {

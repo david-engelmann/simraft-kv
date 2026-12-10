@@ -419,8 +419,8 @@ fn write_leader_tenures(
             let _ = writeln!(
                 svg,
                 "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#7dd3fc\" font-family=\"ui-monospace,SFMono-Regular,Menlo,monospace\" font-size=\"9\">T{}</text>",
-                lx + 3.0,
-                cy + 3.0,
+                lx + 2.0,
+                cy - 10.5,
                 term.0
             );
         }
