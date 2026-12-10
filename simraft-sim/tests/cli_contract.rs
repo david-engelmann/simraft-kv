@@ -139,6 +139,7 @@ fn completions_flag_prints_all_shells_and_exits_without_running_simulation() {
             "--inject-bug",
             "--nodes",
             "--ticks",
+            "--shrink",
             "--completions",
             "bash",
             "zsh",
@@ -228,5 +229,42 @@ fn inject_bug_flag_accepts_known_profiles_and_rejects_unknown() {
         invalid.status.code(),
         Some(2),
         "invalid --inject-bug value must exit 2"
+    );
+}
+
+#[test]
+fn shrink_flag_deterministically_minimizes_failing_seed() {
+    let args = [
+        "--seed",
+        "23",
+        "--seeds",
+        "1",
+        "--chaos",
+        "--inject-bug",
+        "stale-local-read",
+        "--shrink",
+        "--json",
+    ];
+    let first = Command::new(env!("CARGO_BIN_EXE_simraft-sim"))
+        .args(args)
+        .output()
+        .expect("run simraft-sim --shrink");
+    assert_eq!(first.status.code(), Some(1), "failing seed must exit 1");
+    let second = Command::new(env!("CARGO_BIN_EXE_simraft-sim"))
+        .args(args)
+        .output()
+        .expect("replay simraft-sim --shrink");
+    assert_eq!(
+        first.stdout, second.stdout,
+        "D-01: --shrink must replay byte-identically"
+    );
+    let text = String::from_utf8(first.stdout).expect("UTF-8 stdout");
+    assert!(
+        text.contains("\"shrunk\":{") && text.contains("\"minimal_ticks\":"),
+        "expected shrunk witness JSON in {text}"
+    );
+    assert!(
+        !text.contains("\"minimal_ticks\":8000"),
+        "expected shrunk tick budget below 8000 in {text}"
     );
 }

@@ -151,6 +151,7 @@ simraft-sim --seed 912 --seeds 20 --chaos --json
 # Prove the detector catches real Raft bugs on the exact same seed:
 simraft-sim --seed 23 --chaos --json                              # exit 0: passed=true, linearizable
 simraft-sim --seed 23 --chaos --inject-bug stale-local-read --json # exit 1: verdict=not_linearizable
+simraft-sim --seed 23 --chaos --inject-bug stale-local-read --shrink --json # shrinks failing horizon, faults, and partitions
 simraft-sim --seed 35 --chaos --inject-bug respond-before-fsync --json # exit 1: safety oracle failure
 
 # Replay a single seed byte-for-byte with full event trace output or HTML swimlane
@@ -171,6 +172,7 @@ simraft-node serve --id 3 --data-dir /tmp/sr-3 \
 
 simraft-node client --server 127.0.0.1:7001 put config/epoch 7
 simraft-node client --server 127.0.0.1:7002 get config/epoch   # follower redirect -> linearizable ReadIndex read
+simraft-node client --server 127.0.0.1:7002 cas config/epoch 8 --expected 7 # atomic compare-and-swap (exit 0 swapped, 1 mismatch)
 simraft-node client --server 127.0.0.1:7003 delete config/epoch
 simraft-node client --server 127.0.0.1:7002 status            # direct member inspection (no redirect)
 ```
@@ -193,12 +195,16 @@ import simraft_kv
 sweep = simraft_kv.simulate(seed=912, seeds=5, chaos=True)
 assert sweep.all_passed
 
-client = simraft_kv.SimRaftClient(
+with simraft_kv.SimRaftClient(
     ["127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"],
     timeout=10.0,
-)
-client.put("task/owner", "worker-1")
-assert client.get_text("task/owner") == "worker-1"  # caches leader & preserves (client_id, seq) on retry
+) as client:
+    client.put("task/owner", "worker-1")
+    assert client.cas_text("task/owner", "worker-2", expected="worker-1")
+    assert client.get_text("task/owner") == "worker-2"  # keep-alive TCP + (client_id, seq) dedup
+
+shrunk = simraft_kv.shrink(seed=23, chaos=True, inject_bug="stale-local-read")
+assert shrunk is not None and shrunk.minimal_ticks < shrunk.original_ticks
 ```
 
 ---

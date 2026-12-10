@@ -3,7 +3,7 @@
 
 use proptest::prelude::*;
 use simraft_core::{ClientId, EntryKind, LogEntry, LogIndex, Term};
-use simraft_kv::machine::ERR_SESSION_GAP;
+use simraft_kv::machine::{ERR_CAS_MISMATCH, ERR_SESSION_GAP};
 use simraft_kv::{ApplyOutcome, CommandResult, KvError, KvOp, KvStateMachine, encode_command};
 use std::collections::BTreeMap;
 
@@ -205,6 +205,15 @@ proptest! {
                         KvOp::Delete { key } => {
                             model.remove(key);
                         }
+                        KvOp::CompareAndSwap {
+                            key,
+                            expected,
+                            value,
+                        } => {
+                            if model.get(key).map(Vec::as_slice) == expected.as_deref() {
+                                model.insert(key.clone(), value.clone());
+                            }
+                        }
                     }
                     prop_assert_eq!(outcome, ApplyOutcome::Applied { result: CommandResult::Ack });
                 } else if seq == current {
@@ -219,4 +228,70 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn compare_and_swap_atomic_preconditions_and_dedup_retry() {
+    let mut machine = KvStateMachine::new(10);
+    let create = KvOp::CompareAndSwap {
+        key: b"lock".to_vec(),
+        expected: None,
+        value: b"owner-1".to_vec(),
+    };
+    assert_eq!(
+        machine
+            .apply(LogIndex(1), &cmd(1, 1, &create))
+            .expect("applies"),
+        ApplyOutcome::Applied {
+            result: CommandResult::Ack,
+        }
+    );
+    assert_eq!(machine.get(b"lock"), Some(b"owner-1".as_slice()));
+
+    // Concurrent create-if-absent from client 2 sees owner-1 and fails cleanly.
+    let contender = KvOp::CompareAndSwap {
+        key: b"lock".to_vec(),
+        expected: None,
+        value: b"owner-2".to_vec(),
+    };
+    let mismatch = machine
+        .apply(LogIndex(2), &cmd(2, 1, &contender))
+        .expect("applies");
+    assert!(matches!(
+        mismatch,
+        ApplyOutcome::Applied {
+            result: CommandResult::Error { code, .. },
+        } if code == ERR_CAS_MISMATCH
+    ));
+    assert_eq!(machine.get(b"lock"), Some(b"owner-1".as_slice()));
+
+    // Client 2 swap succeeds when matching owner-1.
+    let swap = KvOp::CompareAndSwap {
+        key: b"lock".to_vec(),
+        expected: Some(b"owner-1".to_vec()),
+        value: b"owner-2".to_vec(),
+    };
+    assert_eq!(
+        machine
+            .apply(LogIndex(3), &cmd(2, 2, &swap))
+            .expect("applies"),
+        ApplyOutcome::Applied {
+            result: CommandResult::Ack,
+        }
+    );
+    assert_eq!(machine.get(b"lock"), Some(b"owner-2".as_slice()));
+
+    // Subsequent overwrite via client 3, then retry of client 2 seq=2 still returns cached Ack!
+    let _ = machine
+        .apply(LogIndex(4), &cmd(3, 1, &put("lock", "owner-3")))
+        .expect("applies");
+    assert_eq!(
+        machine
+            .apply(LogIndex(5), &cmd(2, 2, &swap))
+            .expect("applies"),
+        ApplyOutcome::Cached {
+            result: CommandResult::Ack,
+        }
+    );
+    assert_eq!(machine.get(b"lock"), Some(b"owner-3".as_slice()));
 }

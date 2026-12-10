@@ -389,7 +389,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             simraft_kv.encode_client_request(1, 1, "delete", "k", "unexpected")
         with self.assertRaises(ValueError):
-            simraft_kv.encode_client_request(1, 1, "cas", "k", "v")
+            simraft_kv.encode_client_request(1, 1, "scan", "k", "v")
         with self.assertRaises(ValueError):
             simraft_kv.encode_client_request(-1, 1, "get", "k")
         with self.assertRaises(ValueError):
@@ -548,13 +548,12 @@ class SimRaftKvSdkTests(unittest.TestCase):
             simraft_kv.socket,
             "create_connection",
             side_effect=fake_create_connection,
-        ):
-            client = simraft_kv.SimRaftClient(
-                ["127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"],
-                client_id=0xBEEF_0007,
-                timeout=5.0,
-                connect_timeout=0.5,
-            )
+        ), simraft_kv.SimRaftClient(
+            ["127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"],
+            client_id=0xBEEF_0007,
+            timeout=5.0,
+            connect_timeout=0.5,
+        ) as client:
             client.put("counter", "once")
             self.assertEqual(client.servers[0], "127.0.0.1:7003")
             self.assertEqual(follower_hits, 2)
@@ -666,41 +665,43 @@ class SimRaftKvSdkTests(unittest.TestCase):
         t_follower.start()
         t_leader.start()
         try:
-            client = simraft_kv.SimRaftClient(
+            with simraft_kv.SimRaftClient(
                 [follower_addr, leader_addr],
                 client_id=0xCAFE_0001,
                 timeout=5.0,
                 connect_timeout=0.5,
-            )
-            client.put("counter", "once")
-            self.assertEqual(client.servers[0], leader_addr)
-            self.assertEqual(follower_hits, 2)
-            hits_after_put = follower_hits
-            self.assertEqual(len(observed_writes), 2)
-            self.assertEqual(
-                observed_writes[0], (1, 0xCAFE_0001, 1, b"counter", b"once")
-            )
-            self.assertEqual(
-                observed_writes[1],
-                observed_writes[0],
-                "retry of put must preserve identical (client_id, seq)",
-            )
-            self.assertEqual(
-                applied_mutations,
-                1,
-                "session deduplication must apply retried write only once",
-            )
+            ) as client:
+                client.put("counter", "once")
+                self.assertEqual(client.servers[0], leader_addr)
+                self.assertEqual(follower_hits, 2)
+                hits_after_put = follower_hits
+                self.assertEqual(len(observed_writes), 2)
+                self.assertEqual(
+                    observed_writes[0], (1, 0xCAFE_0001, 1, b"counter", b"once")
+                )
+                self.assertEqual(
+                    observed_writes[1],
+                    observed_writes[0],
+                    "retry of put must preserve identical (client_id, seq)",
+                )
+                self.assertEqual(
+                    applied_mutations,
+                    1,
+                    "session deduplication must apply retried write only once",
+                )
 
-            self.assertEqual(client.get_text("counter"), "once")
-            self.assertIsNone(client.get("absent"))
-            client.delete("counter")
-            self.assertIsNone(client.get("counter"))
-            self.assertEqual(
-                follower_hits,
-                hits_after_put,
-                "promoted leader should serve subsequent calls without extra redirects",
-            )
-            self.assertEqual(observed_writes[-1], (3, 0xCAFE_0001, 2, b"counter", None))
+                self.assertEqual(client.get_text("counter"), "once")
+                self.assertIsNone(client.get("absent"))
+                client.delete("counter")
+                self.assertIsNone(client.get("counter"))
+                self.assertEqual(
+                    follower_hits,
+                    hits_after_put,
+                    "promoted leader should serve subsequent calls without extra redirects",
+                )
+                self.assertEqual(
+                    observed_writes[-1], (3, 0xCAFE_0001, 2, b"counter", None)
+                )
         finally:
             stop_event.set()
             follower_sock.close()
@@ -747,41 +748,47 @@ class SimRaftKvSdkTests(unittest.TestCase):
                         stderr=subprocess.PIPE,
                     )
 
-                client = simraft_kv.SimRaftClient(
+                with simraft_kv.SimRaftClient(
                     addrs, timeout=15.0, connect_timeout=1.0
-                )
-                client.put("greeting", "hello-raft")
-                client.put(b"raw-bytes", b"\x00\xff\x42")
+                ) as client:
+                    client.put("greeting", "hello-raft")
+                    client.put(b"raw-bytes", b"\x00\xff\x42")
 
-                statuses = [client.status(addr) for addr in addrs]
-                self.assertEqual(
-                    sum(1 for st in statuses if st.role == "Leader"),
-                    1,
-                    f"expected 1 leader across cluster statuses: {statuses}",
-                )
-                leader_status = next(st for st in statuses if st.role == "Leader")
-                self.assertGreaterEqual(len(leader_status.peers), 2)
-                self.assertGreaterEqual(leader_status.last_applied, 2)
+                    statuses = [client.status(addr) for addr in addrs]
+                    self.assertEqual(
+                        sum(1 for st in statuses if st.role == "Leader"),
+                        1,
+                        f"expected 1 leader across cluster statuses: {statuses}",
+                    )
+                    leader_status = next(st for st in statuses if st.role == "Leader")
+                    self.assertGreaterEqual(len(leader_status.peers), 2)
+                    self.assertGreaterEqual(leader_status.last_applied, 2)
 
-                self.assertEqual(client.get_text("greeting"), "hello-raft")
-                self.assertEqual(client.get(b"raw-bytes"), b"\x00\xff\x42")
-                self.assertIsNone(client.get("missing-key"))
+                    self.assertEqual(client.get_text("greeting"), "hello-raft")
+                    self.assertEqual(client.get(b"raw-bytes"), b"\x00\xff\x42")
+                    self.assertIsNone(client.get("missing-key"))
 
-                # Kill the promoted leader and verify failover across the
-                # surviving 2-node quorum while preserving linearizability.
-                leader_addr = client.servers[0]
-                leader_proc = procs.pop(leader_addr)
-                leader_proc.terminate()
-                leader_proc.wait(timeout=5.0)
-                if leader_proc.stderr is not None:
-                    leader_proc.stderr.close()
+                    self.assertTrue(client.cas_text("lease", "v1"))
+                    self.assertFalse(client.cas_text("lease", "v2"))
+                    self.assertTrue(client.cas_text("lease", "v2", expected="v1"))
+                    self.assertFalse(client.cas_text("lease", "v3", expected="v1"))
+                    self.assertEqual(client.get_text("lease"), "v2")
 
-                self.assertEqual(client.get_text("greeting"), "hello-raft")
-                client.put("after-failover", "committed")
-                client.delete("greeting")
-                self.assertIsNone(client.get("greeting"))
-                self.assertEqual(client.get_text("after-failover"), "committed")
-                self.assertNotEqual(client.servers[0], leader_addr)
+                    # Kill the promoted leader and verify failover across the
+                    # surviving 2-node quorum while preserving linearizability.
+                    leader_addr = client.servers[0]
+                    leader_proc = procs.pop(leader_addr)
+                    leader_proc.terminate()
+                    leader_proc.wait(timeout=5.0)
+                    if leader_proc.stderr is not None:
+                        leader_proc.stderr.close()
+
+                    self.assertEqual(client.get_text("greeting"), "hello-raft")
+                    client.put("after-failover", "committed")
+                    client.delete("greeting")
+                    self.assertIsNone(client.get("greeting"))
+                    self.assertEqual(client.get_text("after-failover"), "committed")
+                    self.assertNotEqual(client.servers[0], leader_addr)
             finally:
                 for proc in procs.values():
                     proc.terminate()
@@ -794,6 +801,34 @@ class SimRaftKvSdkTests(unittest.TestCase):
                     finally:
                         if proc.stderr is not None:
                             proc.stderr.close()
+
+    def test_cas_wire_codec_and_shrink_helper(self) -> None:
+        cas_absent = simraft_kv.encode_client_request(
+            7, 1, "cas", "lock", "owner-a"
+        )
+        cas_expected = simraft_kv.encode_client_request(
+            7, 2, "cas", "lock", "owner-b", expected="owner-a"
+        )
+        self.assertGreater(len(cas_expected), len(cas_absent))
+
+        with self.assertRaises(ValueError):
+            simraft_kv.encode_client_request(7, 1, "put", "k", "v", expected="x")
+
+        mismatch = simraft_kv.decode_client_response(b"SRCL\x01\x00\x03\x00\x00\x00\x00\x00")
+        self.assertEqual(mismatch, simraft_kv.ClientReply(status="cas_mismatch"))
+
+        summary = simraft_kv.shrink(
+            23, chaos=True, inject_bug="stale-local-read"
+        )
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary.seed, 23)
+        self.assertFalse(summary.report.passed)
+        self.assertLess(summary.minimal_ticks, summary.original_ticks)
+        self.assertGreaterEqual(summary.trials, 1)
+
+        passing = simraft_kv.shrink(912, chaos=True, inject_bug="none")
+        self.assertIsNone(passing)
 
 
 if __name__ == "__main__":

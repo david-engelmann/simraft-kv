@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 pub const ERR_SESSION_GAP: u32 = 1;
 /// `CommandResult::Error` code for an undecodable committed payload.
 pub const ERR_DECODE: u32 = 2;
+/// `CommandResult::Error` code when a `CompareAndSwap` precondition fails.
+pub const ERR_CAS_MISMATCH: u32 = 3;
 
 /// What applying one entry did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +251,21 @@ impl KvStateMachine {
             KvOp::Delete { key } => {
                 self.store.remove(key);
                 CommandResult::Ack
+            }
+            KvOp::CompareAndSwap {
+                key,
+                expected,
+                value,
+            } => {
+                if self.store.get(key).map(Vec::as_slice) == expected.as_deref() {
+                    self.store.insert(key.clone(), value.clone());
+                    CommandResult::Ack
+                } else {
+                    CommandResult::Error {
+                        code: ERR_CAS_MISMATCH,
+                        message: "compare-and-swap precondition mismatch".to_string(),
+                    }
+                }
             }
         };
         self.sessions.insert(

@@ -4,8 +4,9 @@
 //! encodings of the same command compare byte equal:
 //!
 //! ```text
-//! client_id u64, seq u64, op_kind u8 (0 = Put, 1 = Delete),
-//! key_len u32, key bytes, value_len u32 plus value bytes (Put only)
+//! client_id u64, seq u64, op_kind u8 (0 = Put, 1 = Delete, 2 = CompareAndSwap),
+//! key_len u32, key bytes, value_len u32 plus value bytes (Put only), or
+//! has_expected u8 (0 or 1), expected_len+expected (when 1), value_len+value (CompareAndSwap)
 //! ```
 //!
 //! Command results use the section 7.2 result encoding: tag 0 = Ack
@@ -37,6 +38,16 @@ pub enum KvOp {
     Delete {
         /// The key.
         key: Vec<u8>,
+    },
+    /// Atomically set `key` to `value` only if the current value matches
+    /// `expected` (`None` requires absence).
+    CompareAndSwap {
+        /// The key.
+        key: Vec<u8>,
+        /// Required current value, or `None` when the key must be absent.
+        expected: Option<Vec<u8>>,
+        /// Replacement value written when the precondition holds.
+        value: Vec<u8>,
     },
 }
 
@@ -72,6 +83,22 @@ pub fn encode_command(client_id: ClientId, seq: u64, op: &KvOp) -> Result<Vec<u8
             .saturating_add(4)
             .saturating_add(value.len()),
         KvOp::Delete { key } => 17_usize.saturating_add(4).saturating_add(key.len()),
+        KvOp::CompareAndSwap {
+            key,
+            expected,
+            value,
+        } => {
+            let expected_bytes = expected
+                .as_ref()
+                .map_or(0, |exp| 4_usize.saturating_add(exp.len()));
+            17_usize
+                .saturating_add(4)
+                .saturating_add(key.len())
+                .saturating_add(1)
+                .saturating_add(expected_bytes)
+                .saturating_add(4)
+                .saturating_add(value.len())
+        }
     };
     if total > MAX_PAYLOAD_BYTES {
         return Err(KvError::PayloadTooLarge {
@@ -91,6 +118,22 @@ pub fn encode_command(client_id: ClientId, seq: u64, op: &KvOp) -> Result<Vec<u8
         KvOp::Delete { key } => {
             out.push(1);
             push_bytes(&mut out, key)?;
+        }
+        KvOp::CompareAndSwap {
+            key,
+            expected,
+            value,
+        } => {
+            out.push(2);
+            push_bytes(&mut out, key)?;
+            match expected {
+                None => out.push(0),
+                Some(exp) => {
+                    out.push(1);
+                    push_bytes(&mut out, exp)?;
+                }
+            }
+            push_bytes(&mut out, value)?;
         }
     }
     Ok(out)
@@ -125,6 +168,28 @@ pub fn decode_command(payload: &[u8]) -> Result<(ClientId, u64, KvOp), KvError> 
         1 => KvOp::Delete {
             key: reader.bytes("key")?,
         },
+        2 => {
+            let key = reader.bytes("key")?;
+            let has_expected_offset = reader.pos;
+            let has_expected = reader.u8("has_expected")?;
+            let expected = match has_expected {
+                0 => None,
+                1 => Some(reader.bytes("expected")?),
+                tag => {
+                    return Err(KvError::UnknownTag {
+                        offset: has_expected_offset,
+                        tag,
+                        context: "cas expected presence",
+                    });
+                }
+            };
+            let value = reader.bytes("value")?;
+            KvOp::CompareAndSwap {
+                key,
+                expected,
+                value,
+            }
+        }
         tag => {
             return Err(KvError::UnknownTag {
                 offset: kind_offset,

@@ -47,6 +47,7 @@ pub mod liz;
 pub mod oracle;
 pub mod report_html;
 pub mod rng;
+pub mod shrink;
 pub mod trace;
 
 /// The section 7.1 frame codec lives in simraft-wire, shared
@@ -65,5 +66,6 @@ pub use liz::{Checker, Verdict};
 pub use oracle::{NodeView, OracleState, OracleViolation};
 pub use report_html::{render_trace_html, render_trace_svg};
 pub use rng::Rng;
+pub use shrink::{ShrinkReport, shrink_failure, shrink_failure_from_report};
 pub use trace::{LOG_DIGEST_DOMAIN, STATE_DIGEST_DOMAIN, Trace, digest_hex, domain_digest_hex};
 pub use wire::{WireError, decode_frame, encode_frame};

@@ -4,11 +4,10 @@
 //!
 //! A request is a length-prefixed SRCL message: a `u32` body
 //! length, then magic `"SRCL"`, version `u16` = 1, op `u8`
-//! (1 Put, 2 Get, 3 Delete, 4 Status), client id `u64`, sequence `u64`,
-//! key length `u32`, the key, and for Put a value length `u32`
-//! and the value. Status requests set `key_len = 0` and answer
+//! (1 Put, 2 Get, 3 Delete, 4 Status, 5 `CompareAndSwap`), client id `u64`, sequence `u64`,
+//! key length `u32`, the key, and op-specific value/expected fields. Status requests set `key_len = 0` and answer
 //! directly from the contacted node's `Node::stats` snapshot as JSON. A response is a length-prefixed SRCL message:
-//! magic, version, status `u8` (0 Ok, 1 Redirect, 2 Error),
+//! magic, version, status `u8` (0 Ok, 1 Redirect, 2 Error, 3 `CasMismatch`),
 //! present `u8` (for a Get, 1 when a value exists), data length
 //! `u32`, and the data: the value for an Ok Get, the leader's
 //! address as text for a Redirect, or the message for an Error.
@@ -83,6 +82,9 @@ pub enum ClientResponse {
     Redirect(Option<SocketAddr>),
     /// The operation failed on the server side.
     Error(String),
+    /// A `CompareAndSwap` committed but its expected-value precondition
+    /// did not match the current state.
+    CasMismatch,
 }
 
 const fn bad(detail: String) -> NodeError {
@@ -94,12 +96,29 @@ const fn bad(detail: String) -> NodeError {
 /// # Errors
 /// Returns `NodeError::Unavailable` when the encoded request body
 /// exceeds [`MAX_CLIENT_BODY_BYTES`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "sequential wire field encoding across all five client ops"
+)]
 pub fn encode_request(client_id: ClientId, seq: u64, op: &ClientOp) -> Result<Vec<u8>, NodeError> {
     let body_len = match op {
         ClientOp::Put { key, value } => 31_usize
             .saturating_add(key.len())
             .saturating_add(value.len()),
         ClientOp::Get { key } | ClientOp::Delete { key } => 27_usize.saturating_add(key.len()),
+        ClientOp::CompareAndSwap {
+            key,
+            expected,
+            value,
+        } => {
+            let expected_bytes = expected
+                .as_ref()
+                .map_or(0, |exp| 4_usize.saturating_add(exp.len()));
+            32_usize
+                .saturating_add(key.len())
+                .saturating_add(expected_bytes)
+                .saturating_add(value.len())
+        }
         ClientOp::Status => 27_usize,
     };
     if body_len > MAX_CLIENT_BODY_BYTES {
@@ -150,6 +169,43 @@ pub fn encode_request(client_id: ClientId, seq: u64, op: &ClientOp) -> Result<Ve
             body.extend_from_slice(&seq.to_le_bytes());
             body.extend_from_slice(&0_u32.to_le_bytes());
         }
+        ClientOp::CompareAndSwap {
+            key,
+            expected,
+            value,
+        } => {
+            let expected_bytes = expected
+                .as_ref()
+                .map_or(0, |exp| 4_usize.saturating_add(exp.len()));
+            if key
+                .len()
+                .saturating_add(expected_bytes)
+                .saturating_add(value.len())
+                .saturating_add(26)
+                > MAX_PAYLOAD_BYTES
+            {
+                return Err(bad(format!(
+                    "client command payload exceeds limit of {MAX_PAYLOAD_BYTES} bytes"
+                )));
+            }
+            body.push(5);
+            body.extend_from_slice(&client_id.0.to_le_bytes());
+            body.extend_from_slice(&seq.to_le_bytes());
+            body.extend_from_slice(&u32::try_from(key.len()).unwrap_or(u32::MAX).to_le_bytes());
+            body.extend_from_slice(key);
+            match expected {
+                None => body.push(0),
+                Some(exp) => {
+                    body.push(1);
+                    body.extend_from_slice(
+                        &u32::try_from(exp.len()).unwrap_or(u32::MAX).to_le_bytes(),
+                    );
+                    body.extend_from_slice(exp);
+                }
+            }
+            body.extend_from_slice(&u32::try_from(value.len()).unwrap_or(u32::MAX).to_le_bytes());
+            body.extend_from_slice(value);
+        }
     }
     let mut out = Vec::with_capacity(4 + body.len());
     out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_le_bytes());
@@ -169,6 +225,27 @@ fn take<'a>(body: &'a [u8], pos: &mut usize, n: usize, field: &str) -> Result<&'
     let slice = &body[*pos..*pos + n];
     *pos += n;
     Ok(slice)
+}
+
+/// Decode one client request body (without the length prefix).
+///
+/// # Errors
+/// Returns `NodeError::Unavailable` naming the malformed field
+/// when the request is not a well-formed SRCL message.
+fn read_len_bytes(
+    body: &[u8],
+    pos: &mut usize,
+    len_field: &str,
+    data_field: &str,
+) -> Result<Vec<u8>, NodeError> {
+    let len =
+        u32::from_le_bytes(take(body, pos, 4, len_field)?.try_into().unwrap_or([0; 4])) as usize;
+    if len > MAX_PAYLOAD_BYTES {
+        return Err(bad(format!(
+            "client {data_field} length {len} exceeds limit of {MAX_PAYLOAD_BYTES} bytes"
+        )));
+    }
+    Ok(take(body, pos, len, data_field)?.to_vec())
 }
 
 /// Decode one client request body (without the length prefix).
@@ -208,32 +285,12 @@ pub fn decode_request(body: &[u8]) -> Result<(ClientId, u64, ClientOp), NodeErro
             .try_into()
             .unwrap_or([0; 8]),
     );
-    let key_len = u32::from_le_bytes(
-        take(body, &mut pos, 4, "key length")?
-            .try_into()
-            .unwrap_or([0; 4]),
-    ) as usize;
-    if key_len > MAX_PAYLOAD_BYTES {
-        return Err(bad(format!(
-            "client key length {key_len} exceeds limit of {MAX_PAYLOAD_BYTES} bytes"
-        )));
-    }
-    let key = take(body, &mut pos, key_len, "key")?.to_vec();
+    let key = read_len_bytes(body, &mut pos, "key length", "key")?;
     let op = match op_byte {
-        1 => {
-            let value_len = u32::from_le_bytes(
-                take(body, &mut pos, 4, "value length")?
-                    .try_into()
-                    .unwrap_or([0; 4]),
-            ) as usize;
-            if value_len > MAX_PAYLOAD_BYTES {
-                return Err(bad(format!(
-                    "client value length {value_len} exceeds limit of {MAX_PAYLOAD_BYTES} bytes"
-                )));
-            }
-            let value = take(body, &mut pos, value_len, "value")?.to_vec();
-            ClientOp::Put { key, value }
-        }
+        1 => ClientOp::Put {
+            key,
+            value: read_len_bytes(body, &mut pos, "value length", "value")?,
+        },
         2 => ClientOp::Get { key },
         3 => ClientOp::Delete { key },
         4 => {
@@ -244,6 +301,27 @@ pub fn decode_request(body: &[u8]) -> Result<(ClientId, u64, ClientOp), NodeErro
                 )));
             }
             ClientOp::Status
+        }
+        5 => {
+            let has_expected = take(body, &mut pos, 1, "cas expected presence")?[0];
+            let expected = match has_expected {
+                0 => None,
+                1 => Some(read_len_bytes(
+                    body,
+                    &mut pos,
+                    "expected length",
+                    "expected",
+                )?),
+                tag => {
+                    return Err(bad(format!("invalid cas expected presence byte {tag}")));
+                }
+            };
+            let value = read_len_bytes(body, &mut pos, "value length", "value")?;
+            ClientOp::CompareAndSwap {
+                key,
+                expected,
+                value,
+            }
         }
         found => {
             return Err(bad(format!("unknown client op byte {found}")));
@@ -267,6 +345,7 @@ pub fn encode_response(response: &ClientResponse) -> Vec<u8> {
         ClientResponse::Redirect(Some(addr)) => (1, 0, addr.to_string().into_bytes()),
         ClientResponse::Redirect(None) => (1, 0, Vec::new()),
         ClientResponse::Error(message) => (2, 0, message.clone().into_bytes()),
+        ClientResponse::CasMismatch => (3, 0, Vec::new()),
     };
     let mut body = Vec::with_capacity(12 + data.len());
     body.extend_from_slice(MAGIC);
@@ -327,6 +406,14 @@ pub fn decode_response(body: &[u8]) -> Result<ClientResponse, NodeError> {
         2 => Ok(ClientResponse::Error(
             String::from_utf8_lossy(data).into_owned(),
         )),
+        3 => {
+            if present || data_len != 0 {
+                return Err(bad(format!(
+                    "cas mismatch response must have present=0 and data_len=0, got present={present} data_len={data_len}"
+                )));
+            }
+            Ok(ClientResponse::CasMismatch)
+        }
         found => Err(bad(format!("unknown client response status {found}"))),
     }
 }
@@ -354,8 +441,8 @@ pub fn read_message(stream: &mut TcpStream) -> Result<Vec<u8>, NodeError> {
     Ok(body)
 }
 
-fn attempt(server: SocketAddr, request: &[u8]) -> Result<ClientResponse, NodeError> {
-    let mut stream = TcpStream::connect_timeout(&server, Duration::from_secs(3))
+fn connect_stream(server: SocketAddr) -> Result<TcpStream, NodeError> {
+    let stream = TcpStream::connect_timeout(&server, Duration::from_secs(3))
         .map_err(|e| bad(format!("connecting to {server}: {e}")))?;
     let _ = stream.set_nodelay(true);
     stream
@@ -364,18 +451,27 @@ fn attempt(server: SocketAddr, request: &[u8]) -> Result<ClientResponse, NodeErr
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| bad(format!("setting a read timeout: {e}")))?;
+    Ok(stream)
+}
+
+fn exchange(
+    stream: &mut TcpStream,
+    server: SocketAddr,
+    request: &[u8],
+) -> Result<ClientResponse, NodeError> {
     stream
         .write_all(request)
         .map_err(|e| bad(format!("writing a request to {server}: {e}")))?;
-    let body = read_message(&mut stream)?;
+    let body = read_message(stream)?;
     decode_response(&body)
 }
 
 /// A stateful client session against a `simraft-node` cluster.
 ///
-/// Reuses one [`ClientId`] across multiple operations, advancing the
-/// per-client sequence number strictly monotonically on writes (`Put`
-/// and `Delete`) while leaving it untouched on `ReadIndex` reads
+/// Reuses one [`ClientId`] and persistent keep-alive TCP connections
+/// across sequential operations, advancing the per-client sequence
+/// number strictly monotonically on writes (`Put`, `Delete`, and
+/// `CompareAndSwap`) while leaving it untouched on `ReadIndex` reads
 /// (`Get`), and caching the latest leader redirect hint so sequential
 /// operations avoid extra redirect hops.
 #[derive(Debug)]
@@ -384,6 +480,7 @@ pub struct Client {
     next_seq: u64,
     entry: SocketAddr,
     leader_hint: Option<SocketAddr>,
+    conn: Option<(SocketAddr, TcpStream)>,
     budget: Duration,
 }
 
@@ -403,6 +500,7 @@ impl Client {
             next_seq: 0,
             entry: server,
             leader_hint: None,
+            conn: None,
             budget: CLIENT_BUDGET,
         }
     }
@@ -420,13 +518,29 @@ impl Client {
         self.id
     }
 
-    /// Execute one operation within this client session.
-    ///
-    /// # Errors
-    /// Returns `NodeError::Unavailable` when the operation exceeds
-    /// the payload bound or fails to complete within the retry budget.
-    pub fn execute(&mut self, op: &ClientOp) -> Result<Option<Vec<u8>>, NodeError> {
-        let is_write = matches!(op, ClientOp::Put { .. } | ClientOp::Delete { .. });
+    fn send_with_keepalive(
+        &mut self,
+        target: SocketAddr,
+        request: &[u8],
+    ) -> Result<ClientResponse, NodeError> {
+        if let Some((cached_addr, mut stream)) = self.conn.take()
+            && cached_addr == target
+            && let Ok(resp) = exchange(&mut stream, target, request)
+        {
+            self.conn = Some((target, stream));
+            return Ok(resp);
+        }
+        let mut fresh = connect_stream(target)?;
+        let resp = exchange(&mut fresh, target, request)?;
+        self.conn = Some((target, fresh));
+        Ok(resp)
+    }
+
+    fn execute_raw(&mut self, op: &ClientOp) -> Result<ClientResponse, NodeError> {
+        let is_write = matches!(
+            op,
+            ClientOp::Put { .. } | ClientOp::Delete { .. } | ClientOp::CompareAndSwap { .. }
+        );
         let seq = if is_write { self.next_seq + 1 } else { 0 };
         let request = encode_request(self.id, seq, op)?;
         if is_write {
@@ -440,12 +554,12 @@ impl Client {
         };
         let mut last_detail: String;
         loop {
-            match attempt(target, &request) {
-                Ok(ClientResponse::Ok(value)) => {
+            match self.send_with_keepalive(target, &request) {
+                Ok(resp @ (ClientResponse::Ok(_) | ClientResponse::CasMismatch)) => {
                     if !matches!(op, ClientOp::Status) {
                         self.leader_hint = Some(target);
                     }
-                    return Ok(value);
+                    return Ok(resp);
                 }
                 Ok(ClientResponse::Redirect(Some(addr))) => {
                     target = addr;
@@ -462,6 +576,7 @@ impl Client {
                 }
                 Err(error) => {
                     self.leader_hint = None;
+                    self.conn = None;
                     last_detail = error.to_string();
                     target = self.entry;
                 }
@@ -473,6 +588,21 @@ impl Client {
                 )));
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Execute one operation within this client session.
+    ///
+    /// # Errors
+    /// Returns `NodeError::Unavailable` when the operation exceeds
+    /// the payload bound or fails to complete within the retry budget.
+    pub fn execute(&mut self, op: &ClientOp) -> Result<Option<Vec<u8>>, NodeError> {
+        match self.execute_raw(op)? {
+            ClientResponse::Ok(value) => Ok(value),
+            ClientResponse::CasMismatch => Ok(None),
+            ClientResponse::Redirect(_) | ClientResponse::Error(_) => {
+                unreachable!("execute_raw only returns Ok or CasMismatch")
+            }
         }
     }
 
@@ -498,6 +628,31 @@ impl Client {
     /// Returns `NodeError::Unavailable` if the delete cannot complete.
     pub fn delete(&mut self, key: Vec<u8>) -> Result<(), NodeError> {
         self.execute(&ClientOp::Delete { key }).map(|_| ())
+    }
+
+    /// Atomically set `key` to `value` only if the current value matches
+    /// `expected` (`None` requires absence). Returns `Ok(true)` if swapped
+    /// or `Ok(false)` if the precondition did not match.
+    ///
+    /// # Errors
+    /// Returns `NodeError::Unavailable` if the operation cannot complete.
+    pub fn compare_and_swap(
+        &mut self,
+        key: Vec<u8>,
+        expected: Option<Vec<u8>>,
+        value: Vec<u8>,
+    ) -> Result<bool, NodeError> {
+        match self.execute_raw(&ClientOp::CompareAndSwap {
+            key,
+            expected,
+            value,
+        })? {
+            ClientResponse::Ok(_) => Ok(true),
+            ClientResponse::CasMismatch => Ok(false),
+            ClientResponse::Redirect(_) | ClientResponse::Error(_) => {
+                unreachable!("execute_raw only returns Ok or CasMismatch")
+            }
+        }
     }
 }
 
@@ -559,6 +714,27 @@ mod tests {
         let (_, _, decoded_status) =
             decode_request(&status_bytes[4..]).expect("status request decodes");
         assert_eq!(decoded_status, ClientOp::Status);
+        for cas_op in [
+            ClientOp::CompareAndSwap {
+                key: b"lease".to_vec(),
+                expected: None,
+                value: b"holder-a".to_vec(),
+            },
+            ClientOp::CompareAndSwap {
+                key: b"lease".to_vec(),
+                expected: Some(b"holder-a".to_vec()),
+                value: b"holder-b".to_vec(),
+            },
+        ] {
+            let encoded = encode_request(ClientId(9), 4, &cas_op).expect("cas encodes");
+            let (_, _, decoded) = decode_request(&encoded[4..]).expect("cas decodes");
+            assert_eq!(decoded, cas_op);
+        }
+        let cas_miss_bytes = encode_response(&ClientResponse::CasMismatch);
+        assert_eq!(
+            decode_response(&cas_miss_bytes[4..]).expect("cas mismatch decodes"),
+            ClientResponse::CasMismatch
+        );
     }
 
     #[test]

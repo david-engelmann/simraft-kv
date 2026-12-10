@@ -13,7 +13,7 @@ simraft-sim --seed 912 --seeds 5 --chaos --json
 ```
 
 - Exit `0`: every seed in `--seeds` satisfied all safety oracles (`S-01..S-05`), post-heal leader and state digest convergence (`H-02`), and Wing and Gong linearizability (`verdict == "linearizable"`, `passed == true`).
-- Exit `1`: at least one seed failed an invariant or convergence check. Replay that single seed with `simraft-sim --seed <SEED> --seeds 1 --chaos --json --trace` to inspect the full event trace.
+- Exit `1`: at least one seed failed an invariant or convergence check. Replay that single seed with `simraft-sim --seed <SEED> --seeds 1 --chaos --json --trace` to inspect the full event trace, or pass `--shrink` to deterministically minimize the failing tick horizon, fault knobs, and partitions.
 - Exit `2`: invalid CLI flags.
 
 ### Live TCP cluster (`simraft-node`)
@@ -23,6 +23,7 @@ simraft-sim --seed 912 --seeds 5 --chaos --json
 ```sh
 simraft-node client --server 127.0.0.1:7001 put config/epoch 7
 simraft-node client --server 127.0.0.1:7002 get config/epoch
+simraft-node client --server 127.0.0.1:7002 cas config/epoch 8 --expected 7
 simraft-node client --server 127.0.0.1:7003 delete config/epoch
 ```
 
@@ -30,8 +31,8 @@ Check `simraft-node` exit codes explicitly rather than scraping stderr:
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | `put` or `delete` committed (prints `ok`), `get` found the key (writes raw value bytes to stdout), `completions` succeeded, or `serve` exited cleanly. |
-| `1` | `client get <key>` completed a linearizable `ReadIndex` read and confirmed `<key>` is absent (`simraft-node: key not found` on stderr, empty stdout). |
+| `0` | `put` or `delete` committed (prints `ok`), `cas` swapped (prints `ok`), `get` found the key (writes raw value bytes to stdout), `completions` succeeded, or `serve` exited cleanly. |
+| `1` | `client get <key>` confirmed `<key>` is absent (`simraft-node: key not found` on stderr, empty stdout), or `client cas` precondition did not match (`simraft-node: cas mismatch` on stderr). |
 | `2` | Invalid arguments, local durable storage error, or cluster/transport unavailability. |
 
 ### Python SDK (`simraft_kv`)
@@ -45,17 +46,19 @@ sweep = simraft_kv.simulate(seed=912, seeds=5, chaos=True)
 assert sweep.all_passed
 
 report, trace = simraft_kv.replay_trace(seed=912, chaos=True)
+shrunk = simraft_kv.shrink(seed=23, chaos=True, inject_bug="stale-local-read")
 
-client = simraft_kv.SimRaftClient(
+with simraft_kv.SimRaftClient(
     ["127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"],
     timeout=10.0,
-)
-client.put("task/owner", "worker-1")
-assert client.get_text("task/owner") == "worker-1"
-client.delete("task/owner")
+) as client:
+    client.put("task/owner", "worker-1")
+    assert client.cas_text("task/owner", "worker-2", expected="worker-1")
+    assert client.get_text("task/owner") == "worker-2"
+    client.delete("task/owner")
 ```
 
-Reuse a single `SimRaftClient` instance across sequential operations: it caches the promoted leader at `client.servers[0]` and advances `seq` monotonically on writes while preserving `(client_id, seq)` across retries (`C-01`, `C-02`).
+Reuse a single `SimRaftClient` instance across sequential operations: it reuses persistent keep-alive TCP connections, caches the promoted leader at `client.servers[0]`, and advances `seq` monotonically on writes (`put`, `delete`, `cas`) while preserving `(client_id, seq)` across retries (`C-01`, `C-02`).
 
 ## 2. Embedding the sans-I/O core (`simraft-core`)
 

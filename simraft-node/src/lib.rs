@@ -158,6 +158,16 @@ pub enum ClientOp {
         /// The key to remove.
         key: Vec<u8>,
     },
+    /// Atomically set `key` to `value` only if the current value matches
+    /// `expected` (`None` requires the key to be absent).
+    CompareAndSwap {
+        /// The key.
+        key: Vec<u8>,
+        /// Required current value, or `None` when the key must be absent.
+        expected: Option<Vec<u8>>,
+        /// Replacement value written when the precondition holds.
+        value: Vec<u8>,
+    },
     /// Query the contacted node's live Raft operating state without redirecting.
     Status,
 }
