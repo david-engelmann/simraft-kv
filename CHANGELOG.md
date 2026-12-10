@@ -4,6 +4,18 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.4.0] - 2026-12-10
+
+### Added
+
+- Atomic Compare-and-Swap (`KvOp::CompareAndSwap`, `ERR_CAS_MISMATCH = 3`) in `simraft-kv`, `"SRCL"` v1 wire/CLI/completions (`simraft-node client cas <KEY> <NEW> --expected <OLD>`), and Python SDK (`SimRaftClient.cas`, `cas_text`).
+- Deterministic failing-seed delta minimizer (`simraft-sim --shrink`) shrinking tick horizon, fault injection knobs, and partitions while preserving safety/linearizability failure reproduction, plus Python SDK `simraft_kv.shrink` / `ShrinkSummary` and named `--inject-bug` profiles.
+- Persistent `FileStore` `log_file` descriptor reuse with single-buffer batch writes in `simraft-node`, and persistent keep-alive TCP connections in `simraft-node` client and Python `SimRaftClient` (`with SimRaftClient(...) as client:`).
+
+### Changed
+
+- Optimized Wing and Gong linearizability checker and fixed harness session/snapshot edge cases alongside WebAssembly playground SVG timeline and bug-injection UX polish.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

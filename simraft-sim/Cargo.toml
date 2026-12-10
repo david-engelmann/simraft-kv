@@ -1,6 +1,6 @@
 [package]
 name = "simraft-sim"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -24,9 +24,9 @@ default = ["cli"]
 cli = ["dep:clap"]
 
 [dependencies]
-simraft-core = { version = "0.3.0", path = "../simraft-core" }
-simraft-kv = { version = "0.3.0", path = "../simraft-kv" }
-simraft-wire = { version = "0.3.0", path = "../simraft-wire" }
+simraft-core = { version = "0.4.0", path = "../simraft-core" }
+simraft-kv = { version = "0.4.0", path = "../simraft-kv" }
+simraft-wire = { version = "0.4.0", path = "../simraft-wire" }
 clap = { version = "4", features = ["derive"], optional = true }
 crc32fast = "1"
 sha2 = "0.11"
