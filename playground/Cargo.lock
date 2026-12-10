@@ -119,11 +119,11 @@ dependencies = [
 
 [[package]]
 name = "simraft-core"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "simraft-kv"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "simraft-core",
 ]
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "simraft-sim"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crc32fast",
  "sha2",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "simraft-wire"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crc32fast",
  "simraft-core",
