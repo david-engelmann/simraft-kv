@@ -469,3 +469,143 @@ fn non_voter_and_snapshot_higher_term_persist_before_response() {
         }
     )));
 }
+
+#[test]
+fn duplicate_append_entries_and_heartbeat_hold_ack_until_fsync() {
+    let mut follower = Node::new(
+        NodeId(2),
+        simraft_core::Config::default(),
+        common::all_voters(&[1, 2, 3]),
+        51,
+    )
+    .unwrap();
+    let initial = follower.step(Event::Message {
+        from: NodeId(1),
+        msg: Message::AppendEntries {
+            term: Term(1),
+            prev_log_index: LogIndex::ZERO,
+            prev_log_term: Term::ZERO,
+            entries: vec![cmd_entry(1, 1)],
+            leader_commit: LogIndex::ZERO,
+            read_round: 0,
+        },
+    });
+    assert!(
+        sends(&initial).is_empty(),
+        "T-02: initial append must hold ack: {initial:?}"
+    );
+
+    let hard_ack = follower.step(Event::Persisted {
+        kind: PersistKind::HardState,
+        up_to_index: LogIndex::ZERO,
+    });
+    assert!(
+        sends(&hard_ack).is_empty(),
+        "T-02: hard-state ack must not release entry ack: {hard_ack:?}"
+    );
+
+    let dup = follower.step(Event::Message {
+        from: NodeId(1),
+        msg: Message::AppendEntries {
+            term: Term(1),
+            prev_log_index: LogIndex::ZERO,
+            prev_log_term: Term::ZERO,
+            entries: vec![cmd_entry(1, 1)],
+            leader_commit: LogIndex::ZERO,
+            read_round: 0,
+        },
+    });
+    assert!(
+        sends(&dup).is_empty(),
+        "T-02: duplicate AppendEntries must hold ack until entry 1 is fsynced: {dup:?}"
+    );
+
+    let heartbeat = follower.step(Event::Message {
+        from: NodeId(1),
+        msg: Message::AppendEntries {
+            term: Term(1),
+            prev_log_index: LogIndex(1),
+            prev_log_term: Term(1),
+            entries: Vec::new(),
+            leader_commit: LogIndex::ZERO,
+            read_round: 1,
+        },
+    });
+    assert!(
+        sends(&heartbeat).is_empty(),
+        "T-02: heartbeat at match_index=1 must hold ack until entry 1 is fsynced: {heartbeat:?}"
+    );
+
+    let entries_ack = follower.step(Event::Persisted {
+        kind: PersistKind::Entries,
+        up_to_index: LogIndex(1),
+    });
+    assert!(
+        sends(&entries_ack).iter().any(|a| matches!(
+            a,
+            Action::Send {
+                msg: Message::AppendEntriesResponse {
+                    success: true,
+                    match_index,
+                    ..
+                },
+                ..
+            } if *match_index == LogIndex(1)
+        )),
+        "T-02: ack must release once entry 1 is fsynced: {entries_ack:?}"
+    );
+}
+
+#[test]
+fn duplicate_request_vote_holds_grant_until_hard_state_fsync() {
+    let mut voter = Node::new(
+        NodeId(2),
+        simraft_core::Config::default(),
+        common::all_voters(&[1, 2, 3]),
+        53,
+    )
+    .unwrap();
+    let first = voter.step(Event::Message {
+        from: NodeId(1),
+        msg: Message::RequestVote {
+            term: Term(1),
+            last_log_index: LogIndex::ZERO,
+            last_log_term: Term::ZERO,
+        },
+    });
+    assert!(
+        sends(&first).is_empty(),
+        "T-02: initial vote must hold grant until HardState ack: {first:?}"
+    );
+
+    let duplicate = voter.step(Event::Message {
+        from: NodeId(1),
+        msg: Message::RequestVote {
+            term: Term(1),
+            last_log_index: LogIndex::ZERO,
+            last_log_term: Term::ZERO,
+        },
+    });
+    assert!(
+        sends(&duplicate).is_empty(),
+        "T-02: duplicate RequestVote must wait for in-flight HardState fsync: {duplicate:?}"
+    );
+
+    let released = voter.step(Event::Persisted {
+        kind: PersistKind::HardState,
+        up_to_index: LogIndex::ZERO,
+    });
+    assert!(
+        sends(&released).iter().any(|a| matches!(
+            a,
+            Action::Send {
+                msg: Message::RequestVoteResponse {
+                    term: Term(1),
+                    vote_granted: true,
+                },
+                ..
+            }
+        )),
+        "T-02: vote grants must release once HardState is fsynced: {released:?}"
+    );
+}
