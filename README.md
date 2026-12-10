@@ -149,9 +149,9 @@ cargo install simraft-node simraft-sim
 simraft-sim --seed 912 --seeds 20 --chaos --json
 
 # Prove the detector catches real Raft bugs on the exact same seed:
-simraft-sim --seed 23 --chaos --json                              # exit 0: passed=true, linearizable
-simraft-sim --seed 23 --chaos --inject-bug stale-local-read --json # exit 1: verdict=not_linearizable
-simraft-sim --seed 23 --chaos --inject-bug stale-local-read --shrink --json # shrinks failing horizon, faults, and partitions
+simraft-sim --seed 30 --chaos --json                              # exit 0: passed=true, linearizable
+simraft-sim --seed 30 --chaos --inject-bug stale-local-read --json # exit 1: verdict=not_linearizable
+simraft-sim --seed 30 --chaos --inject-bug stale-local-read --shrink --json # shrinks failing horizon, faults, and partitions
 simraft-sim --seed 35 --chaos --inject-bug respond-before-fsync --json # exit 1: safety oracle failure
 
 # Replay a single seed byte-for-byte with full event trace output or HTML swimlane
@@ -203,7 +203,7 @@ with simraft_kv.SimRaftClient(
     assert client.cas_text("task/owner", "worker-2", expected="worker-1")
     assert client.get_text("task/owner") == "worker-2"  # keep-alive TCP + (client_id, seq) dedup
 
-shrunk = simraft_kv.shrink(seed=23, chaos=True, inject_bug="stale-local-read")
+shrunk = simraft_kv.shrink(seed=30, chaos=True, inject_bug="stale-local-read")
 assert shrunk is not None and shrunk.minimal_ticks < shrunk.original_ticks
 ```
 

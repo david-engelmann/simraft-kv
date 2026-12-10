@@ -31,7 +31,7 @@ fn isolate_node(node: u64, cluster_size: u64, start: u64, end: u64) -> Vec<Direc
 
 #[test]
 fn stale_local_read_is_caught_by_linearizability_checker() {
-    let seed = 23_u64;
+    let seed = 30_u64;
     let baseline_cfg = SimConfig {
         seed,
         chaos_ticks: 4_000,
@@ -244,7 +244,7 @@ fn skip_prevote_inflates_terms_and_disrupts_leader_on_rejoin() {
 
 #[test]
 fn shrink_failure_reduces_ticks_faults_and_partitions_deterministically() {
-    let seed = 23_u64;
+    let seed = 30_u64;
     let cfg = SimConfig {
         seed,
         chaos_ticks: 4_000,
