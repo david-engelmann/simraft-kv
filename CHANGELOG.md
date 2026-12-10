@@ -4,6 +4,14 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [0.4.1] - 2026-12-10
+
+### Fixed
+
+- Hold duplicate `AppendEntries` and heartbeat `AppendEntriesResponse` frames, duplicate `RequestVote` grants, `on_append_below_base`, and `InstallSnapshot` responses until in-flight `PersistEntries` and `PersistHardState` watermarks (`entries_durable_up_to` and `hard_gen_sent`) complete (`T-02`, exposed by 10,000-seed chaos seed `4119`), require durable log watermark in `start_election`, and flush pending actions after `on_snapshot_persisted`.
+- Add `SimDisk::discard_snapshot()` to reset `log_base` to `LogIndex::ZERO` and rebuild `volatile_entries` when `restart_node` rejects a corrupt durable snapshot under invariant `H-06` (`seed 1158`).
+- Add `SimDisk::has_complete_log()` and guard automatic crash-time snapshot corruption in `FaultConfig::chaos()` so chaos tests stay within Raft's no-amnesia durability model after `InstallSnapshot` log gaps (`seed 2744`), updating the `stale-local-read` example/test seed to `30`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
