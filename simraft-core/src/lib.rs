@@ -50,7 +50,7 @@ pub mod node;
 pub mod snapshot;
 
 pub use action::{Action, ClientResult, ConfigResult};
-pub use config::Config;
+pub use config::{BugProfile, Config};
 pub use error::{ConfigError, ProtocolError, SnapshotError};
 pub use event::{Event, HardState, PersistKind};
 pub use ids::{ClientId, LogIndex, NodeId, Term, Tick};

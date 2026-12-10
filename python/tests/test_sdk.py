@@ -121,6 +121,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
                     "--trace",
                     "--trace-html",
                     "--chaos",
+                    "--inject-bug",
                     "--nodes",
                     "--ticks",
                     "--completions",
@@ -314,6 +315,40 @@ class SimRaftKvSdkTests(unittest.TestCase):
         self.assertEqual(report.seed, 912)
         self.assertTrue(report.passed)
         self.assertGreater(len(trace), 100)
+
+    def test_inject_bug_parameter_validates_and_catches_faults(self) -> None:
+        with self.assertRaises(ValueError):
+            simraft_kv.simulate(inject_bug="not-a-real-bug")
+        with self.assertRaises(TypeError):
+            simraft_kv.simulate(inject_bug=42)  # type: ignore[arg-type]
+
+        clean = simraft_kv.simulate(
+            seed=1, seeds=1, chaos=False, inject_bug="none", ticks=400
+        )
+        self.assertTrue(clean.all_passed)
+
+        fsync_bug = simraft_kv.simulate(
+            seed=35,
+            seeds=1,
+            chaos=True,
+            inject_bug="respond-before-fsync",
+            ticks=8_000,
+            check=False,
+        )
+        self.assertFalse(fsync_bug.all_passed)
+        self.assertEqual(fsync_bug.exit_code, 1)
+
+        stale_bug = simraft_kv.simulate(
+            seed=23,
+            seeds=1,
+            chaos=True,
+            inject_bug="stale-local-read",
+            ticks=8_000,
+            check=False,
+        )
+        self.assertFalse(stale_bug.all_passed)
+        self.assertEqual(stale_bug.exit_code, 1)
+        self.assertEqual(stale_bug.runs[0].verdict, "not_linearizable")
 
     def test_srcl_request_encoding_layout_and_bounds(self) -> None:
         put_frame = simraft_kv.encode_client_request(7, 3, "put", "k1", "v1")

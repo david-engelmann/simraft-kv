@@ -296,6 +296,12 @@ impl SimDisk {
         }
     }
 
+    /// Truncate the durable log at `byte_offset`, discarding a torn
+    /// tail detected during recovery (docs/ARCHITECTURE.md section 7.3).
+    pub fn truncate_durable_log(&mut self, byte_offset: usize) {
+        self.durable_log.truncate(byte_offset);
+    }
+
     /// Drop every volatile buffer: after a crash the disk holds
     /// exactly its durable state. The volatile log is rebuilt
     /// from the durable records, so a torn durable tail is
@@ -680,5 +686,30 @@ mod tests {
         assert!(disk.corrupt_snapshot());
         let (_, data) = disk.durable_snapshot().expect("the snapshot is held");
         assert_eq!(data, &vec![1, 2, 0xFC]);
+    }
+
+    #[test]
+    fn truncating_torn_covered_record_unblocks_subsequent_fsyncs() {
+        let mut disk = SimDisk::new();
+        let entries: Vec<LogEntry> = (0..6).map(|_| entry(1)).collect();
+        disk.write_entries(LogIndex(1), &entries);
+        disk.fsync_entries();
+        disk.write_snapshot(meta(5), vec![9]);
+        disk.fsync_snapshot();
+        // Flip a byte inside a record already covered by the snapshot.
+        assert!(disk.corrupt_log_record(LogIndex(3)));
+        let restore = disk.restore_log();
+        let torn = restore
+            .torn
+            .expect("the covered corruption must be detected");
+        assert_eq!(torn.index, LogIndex(3));
+        disk.truncate_durable_log(torn.byte_offset);
+        assert!(disk.restore_log().torn.is_none());
+        // Writing and fsyncing new entries above the base advances durable_up_to.
+        disk.write_entries(LogIndex(6), &[entry(2), entry(2)]);
+        disk.fsync_entries();
+        let after = disk.restore_log();
+        assert!(after.torn.is_none());
+        assert_eq!(disk.durable_up_to(), LogIndex(7));
     }
 }

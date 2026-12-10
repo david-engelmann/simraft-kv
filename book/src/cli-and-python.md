@@ -12,11 +12,13 @@ Reference for the `simraft-sim` simulator CLI, the `simraft-node` server and cli
 | --- | --- | --- |
 | `--seed <U64>` | `0` (or `SIM_SEED`) | Starting 64-bit deterministic seed. |
 | `--seeds <COUNT>` | `1` | Number of consecutive seeds (`seed..seed + seeds`) to execute. |
-| `--chaos` | off | Enable `FaultConfig::chaos` (asymmetric cuts, drops, duplicates, wire bit-flips, crashes, clock jumps). |
+| `--chaos` | off | Enable `FaultConfig::chaos` (asymmetric cuts, drops, duplicates, wire bit-flips, crashes, fsync jitter, clock skew/jumps). |
+| `--inject-bug <BUG>` | `none` | Inject a known protocol bug (`none`, `figure8-commit`, `stale-local-read`, `respond-before-fsync`, `skip-prevote`) to verify simulator detection. |
 | `--nodes <COUNT>` | `3` | Number of voters in the simulated cluster. |
 | `--ticks <TICKS>` | `8000` | Virtual-clock tick budget before bounded healing verification. |
 | `--json` | off | Emit one JSON `SeedReport` object per line on stdout. |
 | `--trace` | off | Emit the deterministic per-event execution trace after the summary line (requires `--seeds 1`). |
+| `--trace-html <PATH>` | none | Write a standalone interactive SVG/HTML trace report (per-seed filename when `--seeds > 1`). |
 | `--completions <SHELL>` | none | Print completion script for `bash`, `zsh`, `fish`, or `powershell` and exit `0`. |
 
 ### JSON `SeedReport` schema
@@ -63,11 +65,12 @@ simraft-node serve \
 
 ```sh
 simraft-node client --server <HOST:PORT> put <KEY> <VALUE>
+simraft-node client --server <HOST:PORT> status
 simraft-node client --server <HOST:PORT> get <KEY>
 simraft-node client --server <HOST:PORT> delete <KEY>
 ```
 
-Each invocation allocates a collision-free 64-bit `ClientId`, follows follower redirect hints to the current leader, and retries transient failures for up to 20 seconds (`CLIENT_BUDGET`) under the same `(client_id, seq)` pair so committed retries never execute twice (`A-01`, `C-01`, `C-02`).
+Write/read invocations allocate a collision-free 64-bit `ClientId`, follow follower redirect hints to the current leader, and retry transient failures for up to 20 seconds (`CLIENT_BUDGET`) under the same `(client_id, seq)` pair so committed retries never execute twice (`A-01`, `C-01`, `C-02`). `status` inspects the contacted member directly without redirecting (`A-10`).
 
 ### Exit codes
 
@@ -83,10 +86,11 @@ Install via `pip install simraft-kv` (requires Python `>= 3.10`, zero third-part
 
 ### Simulation and trace replay
 
-- `simraft_kv.simulate(*, seed=0, seeds=1, chaos=False, nodes=3, ticks=8000, check=True, binary=None) -> SweepSummary`
+- `simraft_kv.simulate(*, seed=0, seeds=1, chaos=False, inject_bug=None, nodes=3, ticks=8000, check=True, binary=None) -> SweepSummary`
   - Runs `simraft-sim --json` and returns `SweepSummary(runs: tuple[SeedReport, ...], exit_code: int)`.
+  - Optional `inject_bug` accepts `"none"`, `"figure8-commit"`, `"stale-local-read"`, `"respond-before-fsync"`, or `"skip-prevote"`.
   - Raises `SimRaftError` automatically if any seed fails when `check=True`.
-- `simraft_kv.replay_trace(*, seed, chaos=False, nodes=3, ticks=8000, binary=None) -> tuple[SeedReport, str]`
+- `simraft_kv.replay_trace(*, seed, chaos=False, inject_bug=None, nodes=3, ticks=8000, binary=None) -> tuple[SeedReport, str]`
   - Runs a single seed with `--json --trace` and returns both the parsed `SeedReport` and the full newline-terminated trace string.
 - `simraft_kv.completions(shell="bash", *, tool="simraft-sim", binary=None) -> str`
   - Returns the static completion script for `simraft-sim` or `simraft-node`.

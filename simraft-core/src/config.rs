@@ -8,6 +8,30 @@
 
 use crate::error::ConfigError;
 
+/// Optional planted protocol bug profile used to verify simulator detection.
+///
+/// The default [`BugProfile::None`] executes the exact protocol rules without
+/// any injected flaw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BugProfile {
+    /// No bug injected (correct Raft protocol execution).
+    #[default]
+    None,
+    /// Allow a leader to advance `commit_index` for entries from earlier terms
+    /// without waiting for a current-term quorum entry (Raft Figure 8 flaw).
+    Figure8Commit,
+    /// Answer `ReadIndex` immediately from local `commit_index` without a
+    /// heartbeat quorum confirmation round (linearizability violation under
+    /// stale leaders).
+    StaleLocalRead,
+    /// Emit `Action::Send` and advance local leader durability before
+    /// `Event::Persisted` arrives (violates persist-before-response).
+    RespondBeforeFsync,
+    /// Skip the Pre-Vote round on election timeout and increment `current_term`
+    /// directly as a Candidate (disrupts healthy clusters on rejoin).
+    SkipPreVote,
+}
+
 /// Static per-node configuration. All durations are in ticks (virtual
 /// milliseconds, supplied by the driver).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +53,8 @@ pub struct Config {
     /// The maximum number of uncommitted entries a leader accepts
     /// before rejecting new client proposals.
     pub max_uncommitted_entries: usize,
+    /// Optional planted protocol bug profile for verification drills.
+    pub bug_profile: BugProfile,
 }
 
 impl Default for Config {
@@ -42,6 +68,7 @@ impl Default for Config {
             snapshot_chunk_bytes: 65_536,
             max_sessions: 10_000,
             max_uncommitted_entries: 10_000,
+            bug_profile: BugProfile::None,
         }
     }
 }

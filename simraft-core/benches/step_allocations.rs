@@ -155,6 +155,10 @@ fn report_measured_counts() {
     println!(
         "step_allocations measured: tick={tick_count} request_vote={vote_count} append_entries_one={append_count} (budgets tick={TICK_BUDGET} vote={VOTE_BUDGET} append={APPEND_BUDGET})"
     );
+    assert_eq!(
+        tick_count, 0,
+        "L-03: an idle Tick step must perform 0 heap allocations (measured {tick_count})"
+    );
 }
 
 fn bench_step_allocations(c: &mut Criterion) {

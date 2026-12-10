@@ -136,6 +136,7 @@ fn completions_flag_prints_all_shells_and_exits_without_running_simulation() {
             "--trace",
             "--trace-html",
             "--chaos",
+            "--inject-bug",
             "--nodes",
             "--ticks",
             "--completions",
@@ -143,6 +144,7 @@ fn completions_flag_prints_all_shells_and_exits_without_running_simulation() {
             "zsh",
             "fish",
             "powershell",
+            "stale-local-read",
         ] {
             assert!(
                 script.contains(flag),
@@ -198,4 +200,33 @@ fn trace_html_writes_deterministic_standalone_report() {
     assert!(first_html.contains("seed=912"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inject_bug_flag_accepts_known_profiles_and_rejects_unknown() {
+    let valid_none = Command::new(env!("CARGO_BIN_EXE_simraft-sim"))
+        .args([
+            "--seed",
+            "1",
+            "--seeds",
+            "1",
+            "--ticks",
+            "300",
+            "--inject-bug",
+            "none",
+            "--json",
+        ])
+        .output()
+        .expect("run simraft-sim with --inject-bug none");
+    assert_eq!(valid_none.status.code(), Some(0));
+
+    let invalid = Command::new(env!("CARGO_BIN_EXE_simraft-sim"))
+        .args(["--inject-bug", "unknown-bug"])
+        .output()
+        .expect("run simraft-sim with invalid --inject-bug");
+    assert_eq!(
+        invalid.status.code(),
+        Some(2),
+        "invalid --inject-bug value must exit 2"
+    );
 }

@@ -25,7 +25,7 @@ use simraft_kv::{
 
 use crate::clock::EventQueue;
 use crate::disk::SimDisk;
-use crate::faults::{FaultConfig, ScriptedOp};
+use crate::faults::{DirectedCut, FaultConfig, ScriptedOp};
 use crate::history::{History, Op, OpResult};
 use crate::liz::{Checker, Verdict};
 use crate::oracle::{NodeView, OracleState, OracleViolation};
@@ -124,6 +124,12 @@ pub struct RunReport {
     /// The largest Propose-to-Apply latency over completed client
     /// writes, in virtual ticks (invariant L-02's measurement).
     pub max_commit_latency_ticks: u64,
+    /// Directed network partition cuts configured for this run.
+    pub partitions: Vec<DirectedCut>,
+    /// Highest Raft term observed on any node during this run.
+    pub max_term: Term,
+    /// Total leader step-down transitions observed during this run.
+    pub step_downs: usize,
     /// The run's trace.
     pub trace: Trace,
 }
@@ -221,6 +227,7 @@ struct NodeSim {
     disk: SimDisk,
     alive: bool,
     epoch: u64,
+    clock_offset: u64,
     applied: Vec<(LogIndex, simraft_core::LogEntry)>,
     deferred_reads: Vec<(u64, Vec<u8>, LogIndex)>,
 }
@@ -246,6 +253,7 @@ struct ClientSim {
     /// kind, start tick).
     open: Option<(u64, PendingKind, u64)>,
     counter: u64,
+    cached_leader: Option<NodeId>,
 }
 
 struct Driver<'a> {
@@ -267,8 +275,11 @@ struct Driver<'a> {
     outcomes: BTreeMap<(ClientId, u64), OpResult>,
     awaiting_outcome: BTreeMap<(ClientId, u64), OpenOp>,
     next_request: u64,
+    next_client_id: u64,
     scripted: Vec<(u64, ScriptedOp)>,
     max_latency: u64,
+    max_term: Term,
+    step_downs: usize,
     last_fault_tick: u64,
     chaos_end: u64,
     run_end: u64,
@@ -300,6 +311,7 @@ impl<'a> Driver<'a> {
                     disk: SimDisk::new(),
                     alive: true,
                     epoch: 0,
+                    clock_offset: 0,
                     applied: Vec::new(),
                     deferred_reads: Vec::new(),
                 },
@@ -311,6 +323,7 @@ impl<'a> Driver<'a> {
                 seq: 0,
                 open: None,
                 counter: 0,
+                cached_leader: None,
             })
             .collect();
         let mut scripted = config.scripted.clone();
@@ -334,8 +347,11 @@ impl<'a> Driver<'a> {
             outcomes: BTreeMap::new(),
             awaiting_outcome: BTreeMap::new(),
             next_request: 1,
+            next_client_id: 100 + u64::try_from(config.clients).unwrap_or(0),
             scripted,
             max_latency: 0,
+            max_term: Term::ZERO,
+            step_downs: 0,
             last_fault_tick: 0,
             chaos_end: config.chaos_ticks,
             run_end: config.chaos_ticks + config.heal_ticks,
@@ -426,6 +442,24 @@ impl<'a> Driver<'a> {
                         }
                     }
                 }
+                if self.config.faults.node_clock_skew_per_mille > 0 {
+                    let ids = self.node_ids();
+                    for id in ids {
+                        if self.nodes.get(&id).is_some_and(|n| n.alive)
+                            && self
+                                .rng
+                                .per_mille(self.config.faults.node_clock_skew_per_mille)
+                        {
+                            let delta = self
+                                .rng
+                                .range_inclusive(1, self.config.faults.max_node_clock_skew.max(1));
+                            if let Some(sim) = self.nodes.get_mut(&id) {
+                                sim.clock_offset = sim.clock_offset.saturating_add(delta);
+                            }
+                            self.trace.push(t, &format!("clock_skew {id} +{delta}"));
+                        }
+                    }
+                }
             }
         }
         self.now = target;
@@ -445,6 +479,13 @@ impl<'a> Driver<'a> {
                     self.trace.push(self.now, &format!("clock_jump {jump}"));
                     self.now += jump;
                     self.last_fault_tick = self.now;
+                }
+                ScriptedOp::SkewClock { node, delta } => {
+                    if let Some(sim) = self.nodes.get_mut(&node) {
+                        sim.clock_offset = sim.clock_offset.saturating_add(delta);
+                    }
+                    self.trace
+                        .push(self.now, &format!("clock_skew {node} +{delta}"));
                 }
                 ScriptedOp::ProposeConfig(change) => {
                     if let Some((leader, _)) = self.current_leader {
@@ -498,6 +539,19 @@ impl<'a> Driver<'a> {
         sim.deferred_reads.clear();
         self.oracle.forget_node(id);
         self.trace.push(self.now, &format!("crash {id}"));
+        if self.in_chaos()
+            && self.config.faults.snapshot_corrupt_on_crash_per_mille > 0
+            && self
+                .rng
+                .per_mille(self.config.faults.snapshot_corrupt_on_crash_per_mille)
+            && self
+                .nodes
+                .get_mut(&id)
+                .is_some_and(|s| s.disk.corrupt_snapshot())
+        {
+            self.trace
+                .push(self.now, &format!("corrupt_snapshot {id} flipped=true"));
+        }
         let delay = RESTART_DELAY + self.rng.next_below(RESTART_DELAY);
         self.queue
             .push(self.now + delay, SimEvent::Restart { node: id });
@@ -536,12 +590,16 @@ impl<'a> Driver<'a> {
             }
         }
         let restore = {
-            let sim = self.nodes.get(&id).expect("restart targets a node");
-            if boot_snapshot.is_some() {
+            let sim = self.nodes.get_mut(&id).expect("restart targets a node");
+            let restore = if boot_snapshot.is_some() {
                 sim.disk.restore_log()
             } else {
                 sim.disk.restore_whole_log()
+            };
+            if let Some(torn) = &restore.torn {
+                sim.disk.truncate_durable_log(torn.byte_offset);
             }
+            restore
         };
         if let Some(torn) = &restore.torn {
             self.trace.push(
@@ -590,8 +648,18 @@ impl<'a> Driver<'a> {
         self.chain_budget = 8;
         match event {
             SimEvent::Poll { node } => {
-                if self.nodes.get(&node).is_some_and(|n| n.alive) {
-                    self.step_node(node, Event::Tick { now: self.now });
+                if let Some(offset) = self
+                    .nodes
+                    .get(&node)
+                    .filter(|n| n.alive)
+                    .map(|n| n.clock_offset)
+                {
+                    self.step_node(
+                        node,
+                        Event::Tick {
+                            now: self.now.saturating_add(offset),
+                        },
+                    );
                     self.queue
                         .push(self.now + POLL_INTERVAL, SimEvent::Poll { node });
                 }
@@ -666,24 +734,31 @@ impl<'a> Driver<'a> {
                     // a received install (the core's
                     // PersistSnapshot action) or the node's own
                     // compaction (queued by maybe_compact). The
-                    // payload enters the state machine here, paired
-                    // with the cursor jump the core makes on
-                    // SnapshotPersisted: for a received snapshot
-                    // the install is what the machine holds at
-                    // all, and without it the machine would
-                    // silently miss the snapshotted state while
-                    // the core applies past it; for the node's own
-                    // snapshot the install restores exactly the
-                    // state the machine already holds (post-M4
-                    // Lane 2, invariant H-08).
+                    // payload enters the state machine here only
+                    // when its index strictly exceeds
+                    // `machine.last_applied()`, so a delayed
+                    // compaction fsync (or stale received
+                    // snapshot) can never rewind the state machine
+                    // past already-applied entries (which would
+                    // trigger ApplyGap on later applies).
                     if let Ok(parts) = simraft_kv::decode_snapshot(&data)
                         && let Some(sim) = self.nodes.get_mut(&id)
+                        && parts.last_included_index > sim.machine.last_applied()
                     {
                         sim.machine.install_snapshot(parts);
                     }
                     self.step_node(id, Event::SnapshotPersisted { meta });
                 }
             }
+        }
+    }
+
+    fn fsync_delay(&mut self) -> u64 {
+        if self.in_chaos() && self.config.faults.fsync_delay_max > FSYNC_DELAY {
+            self.rng
+                .range_inclusive(FSYNC_DELAY, self.config.faults.fsync_delay_max)
+        } else {
+            FSYNC_DELAY
         }
     }
 
@@ -696,7 +771,9 @@ impl<'a> Driver<'a> {
             if !sim.alive {
                 return;
             }
-            sim.node.step(event)
+            let out = sim.node.step(event);
+            self.max_term = self.max_term.max(sim.node.current_term());
+            out
         };
         self.handle_actions(id, actions);
     }
@@ -717,8 +794,9 @@ impl<'a> Driver<'a> {
                         });
                         sim.epoch
                     };
+                    let delay = self.fsync_delay();
                     self.queue.push(
-                        self.now + FSYNC_DELAY,
+                        self.now + delay,
                         SimEvent::Fsync {
                             node: id,
                             epoch,
@@ -735,8 +813,9 @@ impl<'a> Driver<'a> {
                         sim.disk.write_entries(from_index, &entries);
                         sim.epoch
                     };
+                    let delay = self.fsync_delay();
                     self.queue.push(
-                        self.now + FSYNC_DELAY,
+                        self.now + delay,
                         SimEvent::Fsync {
                             node: id,
                             epoch,
@@ -779,8 +858,9 @@ impl<'a> Driver<'a> {
                         sim.disk.write_snapshot(meta, data);
                         sim.epoch
                     };
+                    let delay = self.fsync_delay();
                     self.queue.push(
-                        self.now + FSYNC_DELAY,
+                        self.now + delay,
                         SimEvent::Fsync {
                             node: id,
                             epoch,
@@ -794,6 +874,7 @@ impl<'a> Driver<'a> {
                         .push(self.now, &format!("config_response {change:?} {result:?}"));
                 }
                 Action::StepDown { term } => {
+                    self.step_downs += 1;
                     self.trace.push(self.now, &format!("step_down {id} {term}"));
                 }
             }
@@ -954,16 +1035,29 @@ impl<'a> Driver<'a> {
     }
 
     fn retarget_read(&mut self, request_id: u64, leader: Option<NodeId>) {
-        if self.chain_budget == 0 {
+        let target = leader.filter(|t| self.nodes.get(t).is_some_and(|n| n.alive));
+        if self.chain_budget == 0 || target.is_none() {
+            if let Some(open) = self.open_reads.remove(&request_id) {
+                self.history.complete(
+                    open.record,
+                    self.now,
+                    OpResult::Error("not leader".to_string()),
+                );
+                if let Some(sim) = self.clients.get_mut(open.client) {
+                    sim.open = None;
+                    sim.cached_leader = None;
+                }
+            }
             return;
         }
         self.chain_budget -= 1;
         let Some(open) = self.open_reads.get(&request_id).cloned() else {
             return;
         };
-        let Some(target) = leader.filter(|t| self.nodes.get(t).is_some_and(|n| n.alive)) else {
-            return;
-        };
+        if let Some(sim) = self.clients.get_mut(open.client) {
+            sim.cached_leader = target;
+        }
+        let target = target.expect("target checked above");
         let key = match &self.history.records()[open.record].op {
             Op::Get { key } => key.clone(),
             _ => return,
@@ -1010,19 +1104,34 @@ impl<'a> Driver<'a> {
                 }
             }
             simraft_core::ClientResult::NotLeader { leader } => {
-                // The proposal was never appended; re-propose the
-                // same (client, seq) to the hinted leader.
-                if self.chain_budget == 0 {
+                // The proposal was never appended; re-propose to a live
+                // leader hint or complete as rejected and roll back seq.
+                let target = leader.filter(|t| self.nodes.get(t).is_some_and(|n| n.alive));
+                if self.chain_budget == 0 || target.is_none() {
+                    if let Some(open) = self.open_writes.remove(&(client_id, seq)) {
+                        self.history.complete(
+                            open.record,
+                            self.now,
+                            OpResult::Error("not leader".to_string()),
+                        );
+                        if let Some(sim) = self.clients.get_mut(open.client) {
+                            sim.open = None;
+                            sim.cached_leader = None;
+                            if sim.id == client_id && sim.seq == seq {
+                                sim.seq -= 1;
+                            }
+                        }
+                    }
                     return;
                 }
                 self.chain_budget -= 1;
                 let Some(open) = self.open_writes.get(&(client_id, seq)).cloned() else {
                     return;
                 };
-                let Some(target) = leader.filter(|t| self.nodes.get(t).is_some_and(|n| n.alive))
-                else {
-                    return;
-                };
+                if let Some(sim) = self.clients.get_mut(open.client) {
+                    sim.cached_leader = target;
+                }
+                let target = target.expect("target checked above");
                 let payload = match &self.history.records()[open.record].op {
                     Op::Put { key, value } => encode_command(
                         client_id,
@@ -1092,7 +1201,7 @@ impl<'a> Driver<'a> {
                     // older index. In that case the load is
                     // unmet and the leader retries.
                     let term = sim.node.log().term_at(meta.last_included_index);
-                    term.filter(|_| sim.node.last_applied() == meta.last_included_index)
+                    term.filter(|_| sim.machine.last_applied() == meta.last_included_index)
                         .map(|_| {
                             let parts = sim.machine.snapshot_parts(
                                 meta.last_included_index,
@@ -1119,7 +1228,7 @@ impl<'a> Driver<'a> {
             let commit = sim.node.commit_index();
             if commit > log.base_index()
                 && commit.0 - log.base_index().0 >= COMPACT_THRESHOLD
-                && sim.node.last_applied() >= commit
+                && sim.machine.last_applied() == commit
             {
                 let term = log.term_at(commit).unwrap_or_else(|| log.base_term());
                 let parts = sim.machine.snapshot_parts(commit, term, sim.node.cluster());
@@ -1152,9 +1261,14 @@ impl<'a> Driver<'a> {
                 sim.disk.write_snapshot(meta.clone(), data.clone());
                 sim.epoch
             };
+            self.trace.push(
+                self.now,
+                &format!("snapshot_compact {id} index={}", meta.last_included_index.0),
+            );
             self.step_node(id, Event::SnapshotLoaded { meta, data });
+            let delay = self.fsync_delay();
             self.queue.push(
-                self.now + FSYNC_DELAY,
+                self.now + delay,
                 SimEvent::Fsync {
                     node: id,
                     epoch,
@@ -1169,11 +1283,25 @@ impl<'a> Driver<'a> {
             return;
         }
         for ci in 0..self.clients.len() {
-            if let Some((_, _, started)) = self.clients[ci].open {
+            if let Some((op_id, kind, started)) = self.clients[ci].open {
                 if self.now - started > CLIENT_TIMEOUT {
-                    // Abandon the operation; its history record
-                    // stays pending, which the checker handles.
+                    // Abandon the operation; its history record stays pending
+                    // while write clients rotate to a fresh ClientId session so
+                    // unconfirmed ambiguous writes never cause permanent seq gaps.
+                    match kind {
+                        PendingKind::Write => {
+                            let old_cid = self.clients[ci].id;
+                            self.open_writes.remove(&(old_cid, op_id));
+                            self.clients[ci].id = ClientId(self.next_client_id);
+                            self.next_client_id += 1;
+                            self.clients[ci].seq = 0;
+                        }
+                        PendingKind::Read => {
+                            self.open_reads.remove(&op_id);
+                        }
+                    }
                     self.clients[ci].open = None;
+                    self.clients[ci].cached_leader = None;
                 } else {
                     continue;
                 }
@@ -1183,17 +1311,15 @@ impl<'a> Driver<'a> {
     }
 
     fn issue_op(&mut self, ci: usize) {
-        let target = self.pick_target();
+        let target = self.pick_target_for(ci);
         let Some(target) = target else { return };
         let client_id = self.clients[ci].id;
-        self.clients[ci].seq += 1;
         self.clients[ci].counter += 1;
-        let seq = self.clients[ci].seq;
         let counter = self.clients[ci].counter;
         let key = format!("k{}", self.rng.next_below(self.config.keys.max(1) as u64)).into_bytes();
         let roll = self.rng.next_below(10);
         if roll < 2 {
-            // ReadIndex read.
+            // ReadIndex read (does not consume a write sequence number).
             let record = self
                 .history
                 .invoke(client_id.0, self.now, Op::Get { key: key.clone() });
@@ -1210,6 +1336,8 @@ impl<'a> Driver<'a> {
             self.clients[ci].open = Some((request_id, PendingKind::Read, self.now));
             self.step_node(target, Event::ReadIndex { request_id, key });
         } else {
+            self.clients[ci].seq += 1;
+            let seq = self.clients[ci].seq;
             let (op, kv) = if roll < 8 {
                 let value = format!("v{counter}").into_bytes();
                 (
@@ -1244,10 +1372,26 @@ impl<'a> Driver<'a> {
         }
     }
 
-    fn pick_target(&mut self) -> Option<NodeId> {
+    fn pick_target_for(&mut self, ci: usize) -> Option<NodeId> {
+        if self.in_chaos() && ci % 2 == 1 {
+            let stale_leader = self
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.alive && n.node.role() == Role::Leader)
+                .map(|(id, n)| (*id, n.node.current_term()))
+                .collect::<Vec<_>>();
+            if stale_leader.len() > 1
+                && let Some((older, _)) = stale_leader.iter().min_by_key(|(_, term)| *term)
+            {
+                return Some(*older);
+            }
+        }
         if let Some((leader, _)) = self.current_leader
             && self.nodes.get(&leader).is_some_and(|n| n.alive)
         {
+            if let Some(sim) = self.clients.get_mut(ci) {
+                sim.cached_leader = Some(leader);
+            }
             return Some(leader);
         }
         let alive: Vec<NodeId> = self
@@ -1306,17 +1450,20 @@ impl<'a> Driver<'a> {
             .filter(|(_, sim)| sim.alive && sim.node.role() == Role::Leader)
             .map(|(id, sim)| (*id, sim.node.current_term()))
             .collect();
-        if leaders.len() == 1 {
-            let current = leaders[0];
-            if self.current_leader != Some(current) {
-                self.current_leader = Some(current);
-                self.leader_history.push((self.now, current.0, current.1));
+        if let Some(&highest) = leaders.iter().max_by_key(|(_, term)| *term) {
+            if self.current_leader != Some(highest) {
+                self.current_leader = Some(highest);
+                self.leader_history.push((self.now, highest.0, highest.1));
                 self.trace
-                    .push(self.now, &format!("leader {} {}", current.0, current.1));
+                    .push(self.now, &format!("leader {} {}", highest.0, highest.1));
             }
-            match self.stable_leader {
-                Some((id, term, _)) if (id, term) == current => {}
-                _ => self.stable_leader = Some((current.0, current.1, self.now)),
+            if leaders.len() == 1 {
+                match self.stable_leader {
+                    Some((id, term, _)) if (id, term) == highest => {}
+                    _ => self.stable_leader = Some((highest.0, highest.1, self.now)),
+                }
+            } else {
+                self.stable_leader = None;
             }
         } else {
             self.stable_leader = None;
@@ -1480,6 +1627,9 @@ impl<'a> Driver<'a> {
                 .map(|(id, sim)| (*id, sim.node.last_applied()))
                 .collect(),
             max_commit_latency_ticks: self.max_latency,
+            partitions: self.config.faults.partitions.clone(),
+            max_term: self.max_term,
+            step_downs: self.step_downs,
             trace: std::mem::take(&mut self.trace),
         }
     }

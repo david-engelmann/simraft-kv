@@ -66,13 +66,17 @@ const BASH_COMPLETIONS: &str = r#"_simraft_sim() {
             COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") )
             return 0
             ;;
+        --inject-bug)
+            COMPREPLY=( $(compgen -W "none figure8-commit stale-local-read respond-before-fsync skip-prevote" -- "$cur") )
+            return 0
+            ;;
         --seed|--seeds|--nodes|--ticks|--trace-html)
             COMPREPLY=()
             return 0
             ;;
     esac
 
-    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --trace-html --chaos --nodes --ticks --completions -h --help -V --version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --trace-html --chaos --inject-bug --nodes --ticks --completions -h --help -V --version" -- "$cur") )
     return 0
 }
 
@@ -89,6 +93,7 @@ _simraft_sim() {
         '--trace[Print full trace after each summary line]' \
         '--trace-html=[Write standalone interactive SVG/HTML trace report]:path:_files' \
         '--chaos[Enable seeded multi-fault chaos profile]' \
+        '--inject-bug=[Inject planted Raft bug profile]:bug:(none figure8-commit stale-local-read respond-before-fsync skip-prevote)' \
         '--nodes=[Cluster size for every run]:nodes:' \
         '--ticks=[Total tick budget per run]:ticks:' \
         '--completions=[Print static shell completion script]:shell:(bash zsh fish powershell)' \
@@ -110,6 +115,7 @@ complete -c simraft-sim -l json -d "Emit one JSON object per run (--json)"
 complete -c simraft-sim -l trace -d "Print full trace after each summary line (--trace)"
 complete -c simraft-sim -l trace-html -r -F -d "Write standalone SVG/HTML trace report (--trace-html)"
 complete -c simraft-sim -l chaos -d "Enable seeded multi-fault chaos profile (--chaos)"
+complete -c simraft-sim -l inject-bug -r -a "none figure8-commit stale-local-read respond-before-fsync skip-prevote" -d "Inject planted Raft bug profile (--inject-bug)"
 complete -c simraft-sim -l nodes -r -d "Cluster size for every run (--nodes)"
 complete -c simraft-sim -l ticks -r -d "Total tick budget per run (--ticks)"
 complete -c simraft-sim -l completions -r -a "bash zsh fish powershell" -d "Print static shell completion script (--completions)"
@@ -136,6 +142,8 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-sim' -ScriptBlock {
 
     if ($prev -eq '--completions') {
         $candidates = @('bash', 'zsh', 'fish', 'powershell')
+    } elseif ($prev -eq '--inject-bug') {
+        $candidates = @('none', 'figure8-commit', 'stale-local-read', 'respond-before-fsync', 'skip-prevote')
     } elseif ($prev -in @('--seed', '--seeds', '--nodes', '--ticks', '--trace-html')) {
         $candidates = @()
     } else {
@@ -146,6 +154,7 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-sim' -ScriptBlock {
             '--trace',
             '--trace-html',
             '--chaos',
+            '--inject-bug',
             '--nodes',
             '--ticks',
             '--completions',
