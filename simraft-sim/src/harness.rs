@@ -585,6 +585,11 @@ impl<'a> Driver<'a> {
                 machine.install_snapshot(parts);
                 boot_snapshot = Some((meta, data));
             } else {
+                self.nodes
+                    .get_mut(&id)
+                    .expect("restart targets a node")
+                    .disk
+                    .discard_snapshot();
                 self.trace
                     .push(self.now, &format!("snapshot_rejected {id}"));
             }
@@ -1632,5 +1637,31 @@ impl<'a> Driver<'a> {
             step_downs: self.step_downs,
             trace: std::mem::take(&mut self.trace),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaos_seed_1158_survives_rejected_snapshot_rebase() {
+        let defaults = SimConfig::default();
+        let report = Harness::new(SimConfig {
+            seed: 1158,
+            faults: FaultConfig::chaos(1158, defaults.node_count, defaults.chaos_ticks),
+            ..defaults
+        })
+        .run();
+        assert!(
+            report.passed(),
+            "seed 1158 failed: oracle={:?}, verdict={:?}, completed={}, converged={}, leader_converged={}",
+            report.oracle_failure,
+            report.verdict,
+            report.completed,
+            report.converged,
+            report.leader_converged
+        );
+        assert_eq!(report.verdict, Verdict::Linearizable);
     }
 }

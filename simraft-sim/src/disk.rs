@@ -296,6 +296,18 @@ impl SimDisk {
         }
     }
 
+    /// Discard a durable snapshot that failed verification at boot
+    /// (invariant H-06): clears the durable and volatile snapshots,
+    /// resets `log_base` to `LogIndex::ZERO`, and rebuilds
+    /// `volatile_entries` from the whole durable log so subsequent
+    /// writes, fsyncs, and snapshots align with the restored base.
+    pub fn discard_snapshot(&mut self) {
+        self.durable_snapshot = None;
+        self.volatile_snapshot = None;
+        self.log_base = LogIndex::ZERO;
+        self.volatile_entries = self.restore_whole_log().entries;
+    }
+
     /// Truncate the durable log at `byte_offset`, discarding a torn
     /// tail detected during recovery (docs/ARCHITECTURE.md section 7.3).
     pub fn truncate_durable_log(&mut self, byte_offset: usize) {
@@ -711,5 +723,41 @@ mod tests {
         let after = disk.restore_log();
         assert!(after.torn.is_none());
         assert_eq!(disk.durable_up_to(), LogIndex(7));
+    }
+
+    #[test]
+    fn discard_snapshot_resets_log_base_and_keeps_subsequent_writes_and_snapshots_aligned() {
+        let mut disk = SimDisk::new();
+        let entries: Vec<LogEntry> = (0..6).map(|_| entry(1)).collect();
+        disk.write_entries(LogIndex(1), &entries);
+        disk.fsync_entries();
+        disk.write_snapshot(meta(4), vec![1, 2, 3]);
+        disk.fsync_snapshot();
+        assert!(disk.corrupt_snapshot());
+
+        disk.discard_snapshot();
+        assert!(disk.durable_snapshot().is_none());
+        assert_eq!(disk.durable_up_to(), LogIndex(6));
+
+        // Overwrite entries starting at index 3: must target index 3, not 4 + 3 = 7.
+        disk.write_entries(LogIndex(3), &[entry(2), entry(2)]);
+        disk.fsync_entries();
+        let after_write = disk.restore_log();
+        assert!(after_write.torn.is_none());
+        assert_eq!(after_write.entries.len(), 4);
+        assert_eq!(after_write.entries[0].term, Term(1));
+        assert_eq!(after_write.entries[1].term, Term(1));
+        assert_eq!(after_write.entries[2].term, Term(2));
+        assert_eq!(after_write.entries[3].term, Term(2));
+        assert_eq!(disk.durable_up_to(), LogIndex(4));
+
+        // Subsequent snapshot compaction at index 3 leaves only index 4 above base.
+        disk.write_snapshot(meta(3), vec![9, 9]);
+        disk.fsync_snapshot();
+        let after_snap = disk.restore_log();
+        assert!(after_snap.torn.is_none());
+        assert_eq!(after_snap.entries.len(), 1);
+        assert_eq!(after_snap.entries[0].term, Term(2));
+        assert_eq!(disk.durable_up_to(), LogIndex(4));
     }
 }
