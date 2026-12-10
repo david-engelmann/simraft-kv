@@ -82,7 +82,7 @@ Every run is decided by its seed, so one seed with `--trace` prints the same sum
 ```sh
 cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 912 --seeds 1 --chaos --json --trace
 # Deterministically minimize a failing seed's tick horizon, fault knobs, and partitions:
-cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 23 --chaos --inject-bug stale-local-read --shrink --json
+cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 30 --chaos --inject-bug stale-local-read --shrink --json
 # Or export a self-contained SVG/HTML swimlane report
 cargo run --locked -q -p simraft-sim --bin simraft-sim -- --seed 912 --seeds 1 --chaos --trace-html seed-912.html
 ```

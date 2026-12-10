@@ -377,7 +377,7 @@ impl Node {
             Event::SnapshotLoaded { meta, data } => {
                 self.loaded_snapshot = Some(LoadedSnapshot { meta, data });
             }
-            Event::SnapshotPersisted { meta } => self.on_snapshot_persisted(&meta),
+            Event::SnapshotPersisted { meta } => self.on_snapshot_persisted(&meta, &mut out),
             Event::Message { from, msg } => self.on_message(from, msg, &mut out),
             Event::Persisted { kind, up_to_index } => {
                 self.on_persisted(kind, up_to_index, &mut out);
@@ -852,7 +852,7 @@ impl Node {
                         msg: msg.clone(),
                     },
                     generation,
-                    LogIndex::ZERO,
+                    self.log.last_index(),
                 );
             }
         }
@@ -1182,18 +1182,19 @@ impl Node {
         out: &mut Vec<Action>,
     ) {
         if term < self.current_term {
-            out.push(Action::Send {
+            let response = Action::Send {
                 to: from,
                 msg: Message::InstallSnapshotResponse {
                     term: self.current_term,
                     match_index: self.log.base_index(),
                 },
-            });
+            };
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
-        let need_hard = if term > self.current_term {
+        if term > self.current_term {
             self.set_term(term, out);
-            self.emit_persist_hard(out)
+            self.emit_persist_hard(out);
         } else if self.role == Role::Leader {
             out.push(Action::StepDown { term });
             self.fail_pending_reads(out);
@@ -1202,11 +1203,9 @@ impl Node {
             self.inflight.clear();
             self.attached.clear();
             self.pending_config = None;
-            0
         } else {
             self.role = Role::Follower;
-            0
-        };
+        }
         self.leader_id = Some(from);
         self.last_leader_contact = Some(self.now);
         self.reset_election_deadline();
@@ -1220,7 +1219,7 @@ impl Node {
                     match_index: self.log.base_index(),
                 },
             };
-            self.defer_or_emit(out, response, need_hard, LogIndex::ZERO);
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
         // One buffer for one snapshot identity: a chunk for a
@@ -1249,7 +1248,7 @@ impl Node {
                     match_index: self.log.base_index(),
                 },
             };
-            self.defer_or_emit(out, response, need_hard, LogIndex::ZERO);
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
         if let Some(incoming) = &mut self.incoming_snapshot {
@@ -1269,7 +1268,7 @@ impl Node {
                 match_index: self.log.base_index(),
             },
         };
-        self.defer_or_emit(out, response, need_hard, LogIndex::ZERO);
+        self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
     }
 
     /// Handle an `InstallSnapshotResponse`: a follower whose reported
@@ -1313,10 +1312,11 @@ impl Node {
     /// snapshot compacts the log only up to the commit index, never
     /// past it (invariant N-05). The loaded bytes stay in memory so a
     /// leader can relay them to lagging peers.
-    fn on_snapshot_persisted(&mut self, meta: &SnapshotMeta) {
+    fn on_snapshot_persisted(&mut self, meta: &SnapshotMeta, out: &mut Vec<Action>) {
         if self.pending_install.as_ref() == Some(meta) {
             self.pending_install = None;
             self.install_snapshot(meta);
+            self.flush_pending(out);
             return;
         }
         if let Some(loaded) = &self.loaded_snapshot
@@ -1324,6 +1324,7 @@ impl Node {
             && meta.last_included_index <= self.commit_index
         {
             self.install_snapshot(meta);
+            self.flush_pending(out);
         }
     }
 
@@ -1634,13 +1635,14 @@ impl Node {
         out: &mut Vec<Action>,
     ) {
         if term < self.current_term {
-            out.push(Action::Send {
+            let response = Action::Send {
                 to: from,
                 msg: Message::RequestVoteResponse {
                     term: self.current_term,
                     vote_granted: false,
                 },
-            });
+            };
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
         let mut hard_changed = if term > self.current_term {
@@ -1662,11 +1664,9 @@ impl Node {
                 },
             };
             if hard_changed {
-                let generation = self.emit_persist_hard(out);
-                self.defer_or_emit(out, response, generation, LogIndex::ZERO);
-            } else {
-                out.push(response);
+                self.emit_persist_hard(out);
             }
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
         let grant = (self.voted_for.is_none() || self.voted_for == Some(from))
@@ -1686,11 +1686,9 @@ impl Node {
             },
         };
         if hard_changed {
-            let generation = self.emit_persist_hard(out);
-            self.defer_or_emit(out, response, generation, LogIndex::ZERO);
-        } else {
-            out.push(response);
+            self.emit_persist_hard(out);
         }
+        self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
     }
 
     fn on_vote_response(
@@ -1799,11 +1797,10 @@ impl Node {
             },
         };
         if hard_changed {
-            let generation = self.emit_persist_hard(out);
-            self.defer_or_emit(out, response, generation, LogIndex::ZERO);
-        } else {
-            out.push(response);
+            self.emit_persist_hard(out);
         }
+        let base_index = self.log.base_index();
+        self.defer_or_emit(out, response, self.hard_gen_sent, base_index);
     }
 
     #[allow(
@@ -1822,7 +1819,7 @@ impl Node {
         out: &mut Vec<Action>,
     ) {
         if term < self.current_term {
-            out.push(Action::Send {
+            let response = Action::Send {
                 to: from,
                 msg: Message::AppendEntriesResponse {
                     term: self.current_term,
@@ -1832,7 +1829,8 @@ impl Node {
                     conflict_term: Term::ZERO,
                     read_round: 0,
                 },
-            });
+            };
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
         let hard_changed = if term > self.current_term {
@@ -1889,11 +1887,9 @@ impl Node {
                 },
             };
             if hard_changed {
-                let generation = self.emit_persist_hard(out);
-                self.defer_or_emit(out, response, generation, LogIndex::ZERO);
-            } else {
-                out.push(response);
+                self.emit_persist_hard(out);
             }
+            self.defer_or_emit(out, response, self.hard_gen_sent, LogIndex::ZERO);
             return;
         }
 
@@ -1907,6 +1903,7 @@ impl Node {
             self.last_read_round = read_round;
         }
         let matched = LogIndex(prev_log_index.0 + batch_len);
+        let need_entries = need_entries.max(matched);
         let response = Action::Send {
             to: from,
             msg: Message::AppendEntriesResponse {
@@ -1919,11 +1916,9 @@ impl Node {
             },
         };
         if hard_changed {
-            let generation = self.emit_persist_hard(out);
-            self.defer_or_emit(out, response, generation, need_entries);
-        } else {
-            self.defer_or_emit(out, response, 0, need_entries);
+            self.emit_persist_hard(out);
         }
+        self.defer_or_emit(out, response, self.hard_gen_sent, need_entries);
     }
 
     /// Merge an accepted `AppendEntries` batch into the log, persist the

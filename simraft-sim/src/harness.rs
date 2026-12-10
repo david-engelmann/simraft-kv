@@ -1685,4 +1685,25 @@ mod tests {
         );
         assert_eq!(report.verdict, Verdict::Linearizable);
     }
+
+    #[test]
+    fn chaos_seed_4119_holds_duplicate_append_ack_until_fsync() {
+        let defaults = SimConfig::default();
+        let report = Harness::new(SimConfig {
+            seed: 4119,
+            faults: FaultConfig::chaos(4119, defaults.node_count, defaults.chaos_ticks),
+            ..defaults
+        })
+        .run();
+        assert!(
+            report.passed(),
+            "seed 4119 failed: oracle={:?}, verdict={:?}, completed={}, converged={}, leader_converged={}",
+            report.oracle_failure,
+            report.verdict,
+            report.completed,
+            report.converged,
+            report.leader_converged
+        );
+        assert_eq!(report.verdict, Verdict::Linearizable);
+    }
 }

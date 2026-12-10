@@ -258,15 +258,15 @@ fn build_preset_or_custom(
         }
         "bug-stale-read" => {
             let mut cfg = SimConfig {
-                seed: 23,
+                seed: 30,
                 node_count: 3,
                 chaos_ticks: 4_000,
                 heal_ticks: 4_000,
-                faults: FaultConfig::chaos(23, 3, 4_000),
+                faults: FaultConfig::chaos(30, 3, 4_000),
                 ..SimConfig::default()
             };
             cfg.core.bug_profile = BugProfile::StaleLocalRead;
-            let cli = "simraft-sim --seed 23 --seeds 1 --nodes 3 --ticks 8000 --chaos --inject-bug stale-local-read --trace".to_string();
+            let cli = "simraft-sim --seed 30 --seeds 1 --nodes 3 --ticks 8000 --chaos --inject-bug stale-local-read --trace".to_string();
             (cfg, true, cli)
         }
         "bug-figure8" => {
@@ -1370,7 +1370,7 @@ mod tests {
         assert!(healthy.contains("\"passed\":true"));
         assert!(healthy.contains("<svg "));
 
-        let stale = run_sim_json("23", 3, 8_000, true, "stale-local-read", "bug-stale-read");
+        let stale = run_sim_json("30", 3, 8_000, true, "stale-local-read", "bug-stale-read");
         assert!(stale.contains("\"passed\":false"));
         assert!(stale.contains("\"verdict\":\"not_linearizable\""));
         assert!(stale.contains("minimal_prefix="));

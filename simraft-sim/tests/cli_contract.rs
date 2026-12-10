@@ -236,7 +236,7 @@ fn inject_bug_flag_accepts_known_profiles_and_rejects_unknown() {
 fn shrink_flag_deterministically_minimizes_failing_seed() {
     let args = [
         "--seed",
-        "23",
+        "30",
         "--seeds",
         "1",
         "--chaos",

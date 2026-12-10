@@ -46,7 +46,7 @@ sweep = simraft_kv.simulate(seed=912, seeds=5, chaos=True)
 assert sweep.all_passed
 
 report, trace = simraft_kv.replay_trace(seed=912, chaos=True)
-shrunk = simraft_kv.shrink(seed=23, chaos=True, inject_bug="stale-local-read")
+shrunk = simraft_kv.shrink(seed=30, chaos=True, inject_bug="stale-local-read")
 
 with simraft_kv.SimRaftClient(
     ["127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"],

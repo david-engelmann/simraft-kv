@@ -339,7 +339,7 @@ class SimRaftKvSdkTests(unittest.TestCase):
         self.assertEqual(fsync_bug.exit_code, 1)
 
         stale_bug = simraft_kv.simulate(
-            seed=23,
+            seed=30,
             seeds=1,
             chaos=True,
             inject_bug="stale-local-read",
@@ -818,11 +818,11 @@ class SimRaftKvSdkTests(unittest.TestCase):
         self.assertEqual(mismatch, simraft_kv.ClientReply(status="cas_mismatch"))
 
         summary = simraft_kv.shrink(
-            23, chaos=True, inject_bug="stale-local-read"
+            30, chaos=True, inject_bug="stale-local-read"
         )
         self.assertIsNotNone(summary)
         assert summary is not None
-        self.assertEqual(summary.seed, 23)
+        self.assertEqual(summary.seed, 30)
         self.assertFalse(summary.report.passed)
         self.assertLess(summary.minimal_ticks, summary.original_ticks)
         self.assertGreaterEqual(summary.trials, 1)
