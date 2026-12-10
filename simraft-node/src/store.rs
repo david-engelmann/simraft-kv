@@ -93,6 +93,7 @@ pub struct Recovery {
 #[derive(Debug)]
 pub struct FileStore {
     dir: PathBuf,
+    log_file: File,
     /// (index, byte offset, total record length) per log record
     /// in the file, in file order.
     log_records: Vec<(u64, u64, u64)>,
@@ -193,8 +194,20 @@ impl FileStore {
             .map_or(0, |(meta, _)| meta.last_included_index.0);
         let recovered = recover_log(&dir.join("log"), base_index)?;
         let (entries, records, torn) = (recovered.entries, recovered.records, recovered.torn);
+        let log_path = dir.join("log");
+        let mut log_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&log_path)
+            .map_err(|e| io(&log_path, e))?;
+        log_file
+            .seek(SeekFrom::End(0))
+            .map_err(|e| io(&log_path, e))?;
         let store = Self {
             dir: dir.to_path_buf(),
+            log_file,
             log_records: records,
             base_index,
         };
@@ -247,14 +260,7 @@ impl FileStore {
         entries: &[LogEntry],
     ) -> Result<(), NodeError> {
         let path = self.dir.join("log");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|e| io(&path, e))?;
-        // Truncate back to the record before from_index.
+        // Truncate back to the record before from_index only on conflict.
         let keep = self
             .log_records
             .iter()
@@ -266,11 +272,21 @@ impl FileStore {
             let (_, offset, len) = self.log_records[keep - 1];
             offset + len
         };
-        self.log_records.truncate(keep);
-        file.set_len(truncate_at).map_err(|e| io(&path, e))?;
-        file.seek(SeekFrom::Start(truncate_at))
-            .map_err(|e| io(&path, e))?;
+        let needs_truncate = keep < self.log_records.len();
+        if !needs_truncate && entries.is_empty() {
+            return Ok(());
+        }
+        if needs_truncate {
+            self.log_records.truncate(keep);
+            self.log_file
+                .set_len(truncate_at)
+                .map_err(|e| io(&path, e))?;
+            self.log_file
+                .seek(SeekFrom::Start(truncate_at))
+                .map_err(|e| io(&path, e))?;
+        }
         let mut offset = truncate_at;
+        let mut batch = Vec::with_capacity(entries.len() * 64);
         for (i, entry) in entries.iter().enumerate() {
             let index = from_index.0 + u64::try_from(i).unwrap_or(u64::MAX);
             let encoded_entry = encode_entry_bytes(entry).map_err(|e| NodeError::CorruptStore {
@@ -280,12 +296,15 @@ impl FileStore {
             payload.extend_from_slice(&index.to_le_bytes());
             payload.extend_from_slice(&encoded_entry);
             let record = record_bytes(*LOG_MAGIC, LOG_DOMAIN, &payload);
-            file.write_all(&record).map_err(|e| io(&path, e))?;
             let len = u64::try_from(record.len()).unwrap_or(u64::MAX);
+            batch.extend_from_slice(&record);
             self.log_records.push((index, offset, len));
             offset += len;
         }
-        file.sync_all().map_err(|e| io(&path, e))?;
+        if !batch.is_empty() {
+            self.log_file.write_all(&batch).map_err(|e| io(&path, e))?;
+        }
+        self.log_file.sync_all().map_err(|e| io(&path, e))?;
         Ok(())
     }
 
@@ -340,6 +359,15 @@ impl FileStore {
                 offset += len;
             }
             write_atomic(&self.dir, "log", &bytes)?;
+            let mut log_file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| io(&path, e))?;
+            log_file.seek(SeekFrom::End(0)).map_err(|e| io(&path, e))?;
+            self.log_file = log_file;
             self.log_records = records;
         }
         self.base_index = meta.last_included_index.0;

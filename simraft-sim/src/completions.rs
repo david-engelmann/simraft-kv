@@ -76,7 +76,7 @@ const BASH_COMPLETIONS: &str = r#"_simraft_sim() {
             ;;
     esac
 
-    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --trace-html --chaos --inject-bug --nodes --ticks --completions -h --help -V --version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "--seed --seeds --json --trace --trace-html --chaos --inject-bug --nodes --ticks --shrink --completions -h --help -V --version" -- "$cur") )
     return 0
 }
 
@@ -96,6 +96,7 @@ _simraft_sim() {
         '--inject-bug=[Inject planted Raft bug profile]:bug:(none figure8-commit stale-local-read respond-before-fsync skip-prevote)' \
         '--nodes=[Cluster size for every run]:nodes:' \
         '--ticks=[Total tick budget per run]:ticks:' \
+        '--shrink[Deterministically minimize failing ticks, faults, and partitions]' \
         '--completions=[Print static shell completion script]:shell:(bash zsh fish powershell)' \
         '(-h --help)'{-h,--help}'[Print help]' \
         '(-V --version)'{-V,--version}'[Print version]'
@@ -118,6 +119,7 @@ complete -c simraft-sim -l chaos -d "Enable seeded multi-fault chaos profile (--
 complete -c simraft-sim -l inject-bug -r -a "none figure8-commit stale-local-read respond-before-fsync skip-prevote" -d "Inject planted Raft bug profile (--inject-bug)"
 complete -c simraft-sim -l nodes -r -d "Cluster size for every run (--nodes)"
 complete -c simraft-sim -l ticks -r -d "Total tick budget per run (--ticks)"
+complete -c simraft-sim -l shrink -d "Deterministically minimize failing ticks, faults, and partitions (--shrink)"
 complete -c simraft-sim -l completions -r -a "bash zsh fish powershell" -d "Print static shell completion script (--completions)"
 complete -c simraft-sim -s h -l help -d "Print help"
 complete -c simraft-sim -s V -l version -d "Print version"
@@ -157,6 +159,7 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-sim' -ScriptBlock {
             '--inject-bug',
             '--nodes',
             '--ticks',
+            '--shrink',
             '--completions',
             '-h',
             '--help',

@@ -10,7 +10,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use simraft_core::{BugProfile, Config};
-use simraft_sim::{FaultConfig, Harness, Shell, SimConfig, completions_script, render_trace_html};
+use simraft_sim::{
+    FaultConfig, Harness, Shell, SimConfig, completions_script, render_trace_html,
+    shrink_failure_from_report,
+};
 
 /// Opt-in planted bug profile for proving simulator fault detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -44,6 +47,10 @@ impl From<InjectBugArg> for BugProfile {
 /// Deterministic simulation runs for simraft-kv.
 #[derive(Debug, Parser)]
 #[command(name = "simraft-sim", version, about)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent CLI flags parsed by clap"
+)]
 struct Args {
     /// The first seed to run (defaults to `SIM_SEED` when set, else `0`).
     #[arg(long)]
@@ -75,6 +82,9 @@ struct Args {
     /// chaos and healing phases.
     #[arg(long, default_value_t = 8_000)]
     ticks: u64,
+    /// Deterministically shrink any failing run's tick horizon, active fault knobs, and partitions.
+    #[arg(long)]
+    shrink: bool,
     /// Print static shell completions for `bash`, `zsh`, `fish`, or `powershell` and exit.
     #[arg(long, value_enum, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -109,6 +119,10 @@ fn main() -> ExitCode {
 }
 
 /// Run a single simulation seed and emit summary, trace, and optional HTML report.
+#[allow(
+    clippy::too_many_lines,
+    reason = "formats summary, trace, HTML report, and optional shrunk witness"
+)]
 fn run_single_seed(args: &Args, seed: u64, bug_profile: BugProfile) -> Result<bool, ExitCode> {
     let chaos_ticks = args.ticks / 2;
     let heal_ticks = args.ticks - chaos_ticks;
@@ -135,42 +149,80 @@ fn run_single_seed(args: &Args, seed: u64, bug_profile: BugProfile) -> Result<bo
         faults,
         ..SimConfig::default()
     };
-    let mut harness = Harness::new(config);
+    let mut harness = Harness::new(config.clone());
     let report = harness.run();
-    if args.json {
-        let verdict = match &report.verdict {
-            simraft_sim::Verdict::Linearizable => "linearizable",
-            simraft_sim::Verdict::NotLinearizable { .. } => "not_linearizable",
-            simraft_sim::Verdict::Unknown => "unknown",
-        };
-        println!(
-            "{{\"seed\":{},\"completed\":{},\"converged\":{},\"leader_converged\":{},\"ticks\":{},\"verdict\":\"{}\",\"digest\":\"{}\",\"passed\":{}}}",
-            report.seed,
-            report.completed,
-            report.converged,
-            report.leader_converged,
-            report.ticks_run,
-            verdict,
-            report.state_digest,
-            report.passed()
-        );
+    let passed = report.passed();
+    let verdict = match &report.verdict {
+        simraft_sim::Verdict::Linearizable => "linearizable",
+        simraft_sim::Verdict::NotLinearizable { .. } => "not_linearizable",
+        simraft_sim::Verdict::Unknown => "unknown",
+    };
+    let json_prefix = format!(
+        "{{\"seed\":{},\"completed\":{},\"converged\":{},\"leader_converged\":{},\"ticks\":{},\"verdict\":\"{}\",\"digest\":\"{}\",\"passed\":{}",
+        report.seed,
+        report.completed,
+        report.converged,
+        report.leader_converged,
+        report.ticks_run,
+        verdict,
+        report.state_digest,
+        passed
+    );
+    let text_line = format!(
+        "seed={} completed={} converged={} leader_converged={} ticks={} verdict={:?} digest={} passed={}",
+        report.seed,
+        report.completed,
+        report.converged,
+        report.leader_converged,
+        report.ticks_run,
+        report.verdict,
+        report.state_digest,
+        passed
+    );
+    let trace_text = args.trace.then(|| report.trace.render());
+    let html_text = args.trace_html.as_ref().map(|_| render_trace_html(&report));
+    let shrunk = if args.shrink && !passed {
+        shrink_failure_from_report(&config, report)
     } else {
-        println!(
-            "seed={} completed={} converged={} leader_converged={} ticks={} verdict={:?} digest={} passed={}",
-            report.seed,
-            report.completed,
-            report.converged,
-            report.leader_converged,
-            report.ticks_run,
-            report.verdict,
-            report.state_digest,
-            report.passed()
-        );
+        None
+    };
+
+    if args.json {
+        let shrunk_json = shrunk.as_ref().map_or_else(String::new, |s| {
+            let faults = s
+                .minimal_faults_enabled
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                ",\"shrunk\":{{\"original_ticks\":{},\"minimal_ticks\":{},\"minimal_faults\":[{faults}],\"original_partitions\":{},\"minimal_partitions\":{},\"trials\":{}}}",
+                s.original_ticks,
+                s.minimal_ticks,
+                s.original_partitions,
+                s.minimal_partitions,
+                s.trials
+            )
+        });
+        println!("{json_prefix}{shrunk_json}}}");
+    } else {
+        println!("{text_line}");
+        if let Some(ref s) = shrunk {
+            println!(
+                "shrink: ticks={}->{} faults=[{}] partitions={}->{} trials={}",
+                s.original_ticks,
+                s.minimal_ticks,
+                s.minimal_faults_enabled.join(","),
+                s.original_partitions,
+                s.minimal_partitions,
+                s.trials
+            );
+        }
     }
-    if args.trace {
-        print!("{}", report.trace.render());
+    if let Some(trace) = trace_text {
+        print!("{trace}");
     }
-    if let Some(ref base_path) = args.trace_html {
+    if let (Some(base_path), Some(html)) = (args.trace_html.as_ref(), html_text) {
         let out_path = if args.seeds == 1 {
             base_path.clone()
         } else {
@@ -182,9 +234,8 @@ fn run_single_seed(args: &Args, seed: u64, bug_profile: BugProfile) -> Result<bo
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("html");
-            base_path.with_file_name(format!("{stem}-seed-{}.{}", report.seed, ext))
+            base_path.with_file_name(format!("{stem}-seed-{seed}.{ext}"))
         };
-        let html = render_trace_html(&report);
         if let Err(err) = std::fs::write(&out_path, html) {
             eprintln!(
                 "simraft-sim: failed to write trace HTML to {}: {err}",
@@ -193,5 +244,5 @@ fn run_single_seed(args: &Args, seed: u64, bug_profile: BugProfile) -> Result<bo
             return Err(ExitCode::from(2));
         }
     }
-    Ok(report.passed())
+    Ok(passed)
 }

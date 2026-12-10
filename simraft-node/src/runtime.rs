@@ -35,7 +35,7 @@ use simraft_core::{
     Action, ClientId, ClientResult, Config, EntryKind, Event, LogIndex, Message, Node, NodeId,
     PersistKind, Role, SnapshotMeta,
 };
-use simraft_kv::machine::ERR_DECODE;
+use simraft_kv::machine::{ERR_CAS_MISMATCH, ERR_DECODE};
 use simraft_kv::{
     ApplyOutcome, CommandResult, KvOp, KvStateMachine, decode_snapshot, encode_command,
     encode_snapshot,
@@ -353,6 +353,9 @@ impl Driver {
                 let response = match result {
                     CommandResult::Ack => ClientResponse::Ok(None),
                     CommandResult::Value(bytes) => ClientResponse::Ok(Some(bytes)),
+                    CommandResult::Error { code, .. } if code == ERR_CAS_MISMATCH => {
+                        ClientResponse::CasMismatch
+                    }
                     CommandResult::Error { message, .. } => ClientResponse::Error(message),
                 };
                 let _ = reply.send(response);
@@ -431,6 +434,20 @@ impl Driver {
                 ClientOp::Delete { key } => {
                     self.propose(client_id, seq, &KvOp::Delete { key }, reply)
                 }
+                ClientOp::CompareAndSwap {
+                    key,
+                    expected,
+                    value,
+                } => self.propose(
+                    client_id,
+                    seq,
+                    &KvOp::CompareAndSwap {
+                        key,
+                        expected,
+                        value,
+                    },
+                    reply,
+                ),
                 ClientOp::Status => {
                     let payload = self.status_json_bytes();
                     let _ = reply.send(ClientResponse::Ok(Some(payload)));
@@ -676,36 +693,45 @@ fn handle_connection(mut stream: TcpStream, inbox: SyncSender<Inbox>) {
         peer_reader(stream, first.to_vec(), inbox);
         return;
     }
-    // Client message: the first four bytes are its length.
-    let len = u32::from_le_bytes(first) as usize;
-    if len > MAX_CLIENT_BODY_BYTES {
-        return;
-    }
-    let mut body = vec![0_u8; len];
-    if stream.read_exact(&mut body).is_err() {
-        return;
-    }
-    let Ok((client_id, seq, op)) = decode_request(&body) else {
-        return;
-    };
-    let (reply_tx, reply_rx) = channel::<ClientResponse>();
-    match inbox.try_send(Inbox::Client {
-        client_id,
-        seq,
-        op,
-        reply: reply_tx,
-    }) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_)) => {
-            let _ = stream.write_all(&encode_response(&ClientResponse::Error(
-                "node inbox busy; retry".to_string(),
-            )));
+    // Client message loop (keep-alive): the first four bytes are its length.
+    let mut prefix = first;
+    loop {
+        let len = u32::from_le_bytes(prefix) as usize;
+        if len > MAX_CLIENT_BODY_BYTES {
             return;
         }
-        Err(TrySendError::Disconnected(_)) => return,
-    }
-    if let Ok(response) = reply_rx.recv_timeout(Duration::from_secs(30)) {
-        let _ = stream.write_all(&encode_response(&response));
+        let mut body = vec![0_u8; len];
+        if stream.read_exact(&mut body).is_err() {
+            return;
+        }
+        let Ok((client_id, seq, op)) = decode_request(&body) else {
+            return;
+        };
+        let (reply_tx, reply_rx) = channel::<ClientResponse>();
+        match inbox.try_send(Inbox::Client {
+            client_id,
+            seq,
+            op,
+            reply: reply_tx,
+        }) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                let _ = stream.write_all(&encode_response(&ClientResponse::Error(
+                    "node inbox busy; retry".to_string(),
+                )));
+                return;
+            }
+            Err(TrySendError::Disconnected(_)) => return,
+        }
+        let Ok(response) = reply_rx.recv_timeout(Duration::from_secs(30)) else {
+            return;
+        };
+        if stream.write_all(&encode_response(&response)).is_err() {
+            return;
+        }
+        if stream.read_exact(&mut prefix).is_err() {
+            return;
+        }
     }
 }
 

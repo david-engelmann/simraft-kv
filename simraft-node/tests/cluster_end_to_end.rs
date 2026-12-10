@@ -423,3 +423,100 @@ fn client_status_reports_leader_and_followers_without_redirect() {
     let line = String::from_utf8_lossy(&summary.stdout);
     assert!(line.contains("node=1 ") && line.contains("role="));
 }
+
+#[test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the cluster guard is the serialization lock and must live until the cluster is torn down at the end of the test"
+)]
+fn client_keep_alive_and_compare_and_swap_work_end_to_end() {
+    let cluster = Cluster::start("cas-keepalive");
+    let server: std::net::SocketAddr = cluster.addrs[0].parse().expect("valid addr");
+    let mut c = simraft_node::Client::new(server);
+
+    // 20 sequential ops reusing a single Client session and keep-alive socket.
+    for i in 0_u8..10 {
+        let key = format!("ka/{i}").into_bytes();
+        let val = format!("v/{i}").into_bytes();
+        c.put(key.clone(), val.clone()).expect("put succeeds");
+        assert_eq!(c.get(key).expect("get succeeds"), Some(val));
+    }
+
+    // Create-if-absent succeeds once, second contention fails without overwriting.
+    assert!(
+        c.compare_and_swap(b"lease".to_vec(), None, b"holder-a".to_vec())
+            .expect("create-if-absent CAS"),
+    );
+    assert!(
+        !c.compare_and_swap(b"lease".to_vec(), None, b"holder-b".to_vec())
+            .expect("duplicate create-if-absent must fail cleanly"),
+    );
+    assert_eq!(
+        c.get(b"lease".to_vec()).expect("get lease"),
+        Some(b"holder-a".to_vec())
+    );
+
+    // CLI cas subcommand exit codes: 0 swapped, 1 mismatch, 2 missing flag.
+    let cas_ok = Command::new(BIN)
+        .args([
+            "client",
+            "--server",
+            &cluster.addrs[1],
+            "cas",
+            "lease",
+            "holder-b",
+            "--expected",
+            "holder-a",
+        ])
+        .output()
+        .expect("run cli cas swap");
+    assert_eq!(cas_ok.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&cas_ok.stdout).trim(), "ok");
+
+    let cas_miss = Command::new(BIN)
+        .args([
+            "client",
+            "--server",
+            &cluster.addrs[2],
+            "cas",
+            "lease",
+            "holder-c",
+            "--expected",
+            "holder-a",
+        ])
+        .output()
+        .expect("run cli cas mismatch");
+    assert_eq!(cas_miss.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&cas_miss.stderr).contains("cas mismatch"),
+        "stderr: {}",
+        String::from_utf8_lossy(&cas_miss.stderr)
+    );
+
+    let cas_absent_miss = Command::new(BIN)
+        .args([
+            "client",
+            "--server",
+            &cluster.addrs[0],
+            "cas",
+            "lease",
+            "holder-d",
+            "--absent",
+        ])
+        .output()
+        .expect("run cli cas --absent mismatch");
+    assert_eq!(cas_absent_miss.status.code(), Some(1));
+
+    let cas_usage_err = Command::new(BIN)
+        .args([
+            "client",
+            "--server",
+            &cluster.addrs[0],
+            "cas",
+            "lease",
+            "holder-d",
+        ])
+        .output()
+        .expect("run cli cas missing precondition");
+    assert_eq!(cas_usage_err.status.code(), Some(2));
+}

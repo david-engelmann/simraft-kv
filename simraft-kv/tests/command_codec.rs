@@ -132,3 +132,47 @@ fn payloads_above_sixteen_mib_are_rejected_without_panicking() {
     let text = err.to_string();
     assert!(text.contains(&MAX_PAYLOAD_BYTES.to_string()), "got: {text}");
 }
+
+#[test]
+fn compare_and_swap_roundtrip_and_invalid_presence_tag() {
+    for op in [
+        KvOp::CompareAndSwap {
+            key: b"cas-key".to_vec(),
+            expected: None,
+            value: b"v1".to_vec(),
+        },
+        KvOp::CompareAndSwap {
+            key: b"cas-key".to_vec(),
+            expected: Some(b"v1".to_vec()),
+            value: b"v2".to_vec(),
+        },
+    ] {
+        let encoded = encode_command(ClientId(12), 5, &op).expect("CAS encodes");
+        let (client, seq, decoded) = decode_command(&encoded).expect("CAS decodes");
+        assert_eq!(client, ClientId(12));
+        assert_eq!(seq, 5);
+        assert_eq!(decoded, op);
+    }
+
+    let mut bad = encode_command(
+        ClientId(1),
+        1,
+        &KvOp::CompareAndSwap {
+            key: b"k".to_vec(),
+            expected: None,
+            value: b"v".to_vec(),
+        },
+    )
+    .expect("encodes");
+    // header: 8 (client) + 8 (seq) + 1 (kind) + 4 (key_len) + 1 (key="k") = offset 22 is has_expected
+    assert_eq!(bad[22], 0);
+    bad[22] = 2;
+    assert_eq!(
+        decode_command(&bad),
+        Err(KvError::UnknownTag {
+            offset: 22,
+            tag: 2,
+            context: "cas expected presence",
+        })
+    );
+}

@@ -6,7 +6,7 @@
 
 use simraft_core::{BugProfile, Config, NodeId};
 use simraft_sim::faults::{DirectedCut, FaultConfig};
-use simraft_sim::{Harness, SimConfig, Verdict};
+use simraft_sim::{Harness, SimConfig, Verdict, shrink_failure};
 
 fn isolate_node(node: u64, cluster_size: u64, start: u64, end: u64) -> Vec<DirectedCut> {
     let mut cuts = Vec::new();
@@ -240,4 +240,42 @@ fn skip_prevote_inflates_terms_and_disrupts_leader_on_rejoin() {
         buggy.step_downs,
         baseline.step_downs
     );
+}
+
+#[test]
+fn shrink_failure_reduces_ticks_faults_and_partitions_deterministically() {
+    let seed = 23_u64;
+    let cfg = SimConfig {
+        seed,
+        chaos_ticks: 4_000,
+        heal_ticks: 4_000,
+        faults: FaultConfig::chaos(seed, 3, 4_000),
+        core: Config {
+            bug_profile: BugProfile::StaleLocalRead,
+            ..Config::default()
+        },
+        ..SimConfig::default()
+    };
+    let s1 = shrink_failure(&cfg).expect("stale-local-read failure shrinks");
+    let s2 = shrink_failure(&cfg).expect("deterministic replay shrinks");
+    assert_eq!(s1.minimal_ticks, s2.minimal_ticks);
+    assert_eq!(s1.minimal_faults_enabled, s2.minimal_faults_enabled);
+    assert_eq!(s1.minimal_partitions, s2.minimal_partitions);
+    assert_eq!(
+        s1.minimal_report.state_digest,
+        s2.minimal_report.state_digest
+    );
+    assert!(
+        s1.minimal_ticks < s1.original_ticks,
+        "expected shrunk horizon ({}) < original ({})",
+        s1.minimal_ticks,
+        s1.original_ticks
+    );
+    assert!(
+        s1.minimal_faults_enabled.len() < s1.original_faults_enabled.len(),
+        "expected ablated fault knobs {:?} < {:?}",
+        s1.minimal_faults_enabled,
+        s1.original_faults_enabled
+    );
+    assert!(!s1.minimal_report.passed());
 }

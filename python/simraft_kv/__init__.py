@@ -24,6 +24,7 @@ __all__ = [
     "NodeStatus",
     "PeerProgress",
     "SeedReport",
+    "ShrinkSummary",
     "SimRaftClient",
     "SimRaftError",
     "SweepSummary",
@@ -33,6 +34,7 @@ __all__ = [
     "find_binary",
     "find_node_binary",
     "replay_trace",
+    "shrink",
     "simulate",
     "version",
 ]
@@ -52,10 +54,12 @@ _OP_PUT = 1
 _OP_GET = 2
 _OP_DELETE = 3
 _OP_STATUS = 4
+_OP_CAS = 5
 
 _STATUS_OK = 0
 _STATUS_REDIRECT = 1
 _STATUS_ERROR = 2
+_STATUS_CAS_MISMATCH = 3
 
 _CLIENT_ID_LOCK = threading.Lock()
 _PROCESS_SESSION_PREFIX: int | None = None
@@ -131,6 +135,20 @@ class SweepSummary:
                 f"simraft-sim sweep failed on seed(s): {detail}",
                 exit_code=self.exit_code or 1,
             )
+
+
+@dataclass(frozen=True, slots=True)
+class ShrinkSummary:
+    """Minimized failure witness returned by ``simraft_kv.shrink``."""
+
+    seed: int
+    report: SeedReport
+    original_ticks: int
+    minimal_ticks: int
+    minimal_faults: tuple[str, ...]
+    original_partitions: int
+    minimal_partitions: int
+    trials: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +330,8 @@ def encode_client_request(
     op: str,
     key: bytes | str = b"",
     value: bytes | str | None = None,
+    *,
+    expected: bytes | str | None = None,
 ) -> bytes:
     """Encode a length-prefixed ``"SRCL"`` v1 client request matching ``simraft-node``."""
     cid = _validate_u64(client_id, "client_id")
@@ -319,6 +339,8 @@ def encode_client_request(
     if not isinstance(op, str):
         raise TypeError(f"op must be str, got {type(op).__name__}")
     op_norm = op.strip().lower()
+    if op_norm != "cas" and expected is not None:
+        raise ValueError(f"{op_norm} operation does not accept an expected value")
     if op_norm == "status":
         if key not in (b"", ""):
             raise ValueError("status operation does not accept a key")
@@ -362,6 +384,43 @@ def encode_client_request(
                 len(key_bytes),
             )
             + key_bytes
+            + struct.pack("<I", len(val_bytes))
+            + val_bytes
+        )
+
+    if op_norm == "cas":
+        if value is None:
+            raise ValueError("cas operation requires a non-None value")
+        val_bytes = _coerce_bytes(value, "value")
+        exp_bytes = None if expected is None else _coerce_bytes(expected, "expected")
+        exp_wire = (
+            b"\x00"
+            if exp_bytes is None
+            else (b"\x01" + struct.pack("<I", len(exp_bytes)) + exp_bytes)
+        )
+        body_len = 31 + len(key_bytes) + len(exp_wire) + len(val_bytes)
+        if body_len > MAX_CLIENT_BODY_BYTES:
+            raise ValueError(
+                f"client request body length {body_len} bytes exceeds limit of {MAX_CLIENT_BODY_BYTES} bytes"
+            )
+        exp_payload_len = 0 if exp_bytes is None else (4 + len(exp_bytes))
+        if len(key_bytes) + exp_payload_len + len(val_bytes) + 26 > MAX_PAYLOAD_BYTES:
+            raise ValueError(
+                f"client command payload exceeds limit of {MAX_PAYLOAD_BYTES} bytes"
+            )
+        return (
+            struct.pack(
+                "<I4sHBQQI",
+                body_len,
+                _CLIENT_MAGIC,
+                _CLIENT_VERSION,
+                _OP_CAS,
+                cid,
+                seq_num,
+                len(key_bytes),
+            )
+            + key_bytes
+            + exp_wire
             + struct.pack("<I", len(val_bytes))
             + val_bytes
         )
@@ -419,7 +478,7 @@ def encode_client_request(
         )
 
     raise ValueError(
-        f"unknown client op {op!r}; expected 'put', 'get', 'delete', or 'status'"
+        f"unknown client op {op!r}; expected 'put', 'get', 'delete', 'cas', or 'status'"
     )
 
 
@@ -464,6 +523,12 @@ def decode_client_response(body: bytes) -> ClientReply:
         return ClientReply(
             status="error", error=data.decode("utf-8", errors="replace")
         )
+    if status == _STATUS_CAS_MISMATCH:
+        if present != 0 or data_len != 0:
+            raise ValueError(
+                f"cas mismatch response must have present=0 and data_len=0, got present={present} data_len={data_len}"
+            )
+        return ClientReply(status="cas_mismatch")
     raise ValueError(f"unknown client response status {status}")
 
 
@@ -479,38 +544,42 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def _send_srcl_request(
-    server: str,
+def _exchange_on_socket(
+    sock: socket.socket,
     request: bytes,
     *,
-    connect_timeout: float,
     io_timeout: float,
 ) -> ClientReply:
-    host, port = _parse_server_addr(server)
-    with socket.create_connection((host, port), timeout=connect_timeout) as sock:
-        try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-        sock.settimeout(io_timeout)
-        sock.sendall(request)
-        prefix = _recv_exact(sock, 4)
-        (body_len,) = struct.unpack("<I", prefix)
-        if body_len > MAX_CLIENT_BODY_BYTES:
-            raise ValueError(
-                f"message length {body_len} bytes exceeds limit of {MAX_CLIENT_BODY_BYTES} bytes"
-            )
-        body = _recv_exact(sock, body_len)
+    sock.settimeout(io_timeout)
+    sock.sendall(request)
+    prefix = _recv_exact(sock, 4)
+    (body_len,) = struct.unpack("<I", prefix)
+    if body_len > MAX_CLIENT_BODY_BYTES:
+        raise ValueError(
+            f"message length {body_len} bytes exceeds limit of {MAX_CLIENT_BODY_BYTES} bytes"
+        )
+    body = _recv_exact(sock, body_len)
     return decode_client_response(body)
+
+
+def _open_srcl_socket(server: str, *, connect_timeout: float) -> socket.socket:
+    host, port = _parse_server_addr(server)
+    sock = socket.create_connection((host, port), timeout=connect_timeout)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    return sock
 
 
 class SimRaftClient:
     """Stateful linearizable TCP client session against a ``simraft-node`` cluster.
 
-    Preserves a single ``client_id`` across calls and advances ``seq`` strictly
-    monotonically on writes (``put`` and ``delete``) while reusing the exact
-    same ``(client_id, seq)`` across retries of an in-flight write, guaranteeing
-    linearizable at-most-once mutation via ``simraft-kv`` session deduplication.
+    Preserves a single ``client_id`` and persistent keep-alive TCP connections
+    across calls, advancing ``seq`` strictly monotonically on writes (``put``,
+    ``delete``, and ``cas``) while reusing the exact same ``(client_id, seq)``
+    across retries of an in-flight write for linearizable at-most-once
+    execution.
     """
 
     def __init__(
@@ -546,6 +615,57 @@ class SimRaftClient:
         self._next_seq = 0
         self._timeout = float(timeout)
         self._connect_timeout = float(connect_timeout)
+        self._conns: dict[str, socket.socket] = {}
+
+    def close(self) -> None:
+        """Close all cached keep-alive connections."""
+        for sock in self._conns.values():
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self._conns.clear()
+
+    def __enter__(self) -> SimRaftClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def _drop_conn(self, target: str) -> None:
+        sock = self._conns.pop(target, None)
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _send_with_keepalive(
+        self,
+        target: str,
+        request: bytes,
+        *,
+        connect_timeout: float,
+        io_timeout: float,
+    ) -> ClientReply:
+        cached = self._conns.get(target)
+        if cached is not None:
+            try:
+                return _exchange_on_socket(cached, request, io_timeout=io_timeout)
+            except (OSError, ValueError):
+                self._drop_conn(target)
+
+        fresh = _open_srcl_socket(target, connect_timeout=connect_timeout)
+        try:
+            reply = _exchange_on_socket(fresh, request, io_timeout=io_timeout)
+        except Exception:
+            try:
+                fresh.close()
+            except OSError:
+                pass
+            raise
+        self._conns[target] = fresh
+        return reply
 
     @property
     def client_id(self) -> int:
@@ -572,15 +692,19 @@ class SimRaftClient:
             return self._servers[0]
         return self._servers[(idx + 1) % len(self._servers)]
 
-    def _execute(
+    def _execute_raw(
         self,
         op: str,
         key: bytes | str,
         value: bytes | str | None = None,
-    ) -> bytes | None:
-        is_write = op in ("put", "delete")
+        *,
+        expected: bytes | str | None = None,
+    ) -> ClientReply:
+        is_write = op in ("put", "delete", "cas")
         seq = self._next_seq + 1 if is_write else 0
-        request = encode_client_request(self._client_id, seq, op, key, value)
+        request = encode_client_request(
+            self._client_id, seq, op, key, value, expected=expected
+        )
         if is_write:
             self._next_seq = seq
 
@@ -603,21 +727,22 @@ class SimRaftClient:
                 )
 
             try:
-                reply = _send_srcl_request(
+                reply = self._send_with_keepalive(
                     target,
                     request,
                     connect_timeout=conn_to,
                     io_timeout=io_to,
                 )
             except (OSError, ValueError) as exc:
+                self._drop_conn(target)
                 last_detail = f"{target}: {exc}"
                 redirects_in_row = 0
                 target = self._next_candidate_after(target)
                 tried_in_round += 1
             else:
-                if reply.status == "ok":
+                if reply.status in ("ok", "cas_mismatch"):
                     self._promote_leader(target)
-                    return reply.value
+                    return reply
                 if reply.status == "redirect":
                     if reply.leader_hint and reply.leader_hint != target:
                         last_detail = (
@@ -656,6 +781,14 @@ class SimRaftClient:
             if sleep_for > 0.0:
                 time.sleep(sleep_for)
 
+    def _execute(
+        self,
+        op: str,
+        key: bytes | str,
+        value: bytes | str | None = None,
+    ) -> bytes | None:
+        return self._execute_raw(op, key, value).value
+
     def put(self, key: bytes | str, value: bytes | str) -> None:
         """Linearizably store ``value`` under ``key``."""
         self._execute("put", key, value)
@@ -674,6 +807,32 @@ class SimRaftClient:
     def delete(self, key: bytes | str) -> None:
         """Linearizably remove ``key``."""
         self._execute("delete", key)
+
+    def cas(
+        self,
+        key: bytes | str,
+        value: bytes | str,
+        *,
+        expected: bytes | str | None = None,
+    ) -> bool:
+        """Atomically set ``key`` to ``value`` if its current value equals ``expected``."""
+        reply = self._execute_raw("cas", key, value, expected=expected)
+        return reply.status == "ok"
+
+    def cas_text(
+        self,
+        key: bytes | str,
+        value: str,
+        *,
+        expected: str | None = None,
+        encoding: str = "utf-8",
+    ) -> bool:
+        """Text wrapper around :meth:`cas`."""
+        return self.cas(
+            key,
+            value.encode(encoding),
+            expected=None if expected is None else expected.encode(encoding),
+        )
 
     def status(self, server: str | None = None) -> NodeStatus:
         """Query ``server`` (defaulting to ``self.servers[0]``) without redirecting."""
@@ -696,13 +855,14 @@ class SimRaftClient:
                     min(max(self._connect_timeout * 2.0, 2.0), max(0.05, remaining)),
                 )
             try:
-                reply = _send_srcl_request(
+                reply = self._send_with_keepalive(
                     target,
                     request,
                     connect_timeout=conn_to,
                     io_timeout=io_to,
                 )
             except (OSError, ValueError) as exc:
+                self._drop_conn(target)
                 last_detail = f"{target}: {exc}"
             else:
                 if reply.status == "ok" and reply.value is not None:
@@ -943,3 +1103,67 @@ def replay_trace(
     report = _parse_seed_report(lines[0])
     trace = "\n".join(lines[1:]) + ("\n" if len(lines) > 1 else "")
     return report, trace
+
+
+def shrink(
+    seed: int,
+    *,
+    chaos: bool = True,
+    inject_bug: str | None = "none",
+    nodes: int = 3,
+    ticks: int = 8_000,
+    binary: PathInput | None = None,
+) -> ShrinkSummary | None:
+    """Run ``simraft-sim --shrink --json`` and return the minimized failure, or ``None`` if it passed."""
+    bug = _validate_bug_profile(inject_bug)
+    exe = find_binary(binary)
+    cmd = [
+        str(exe),
+        "--seed",
+        str(seed),
+        "--seeds",
+        "1",
+        "--nodes",
+        str(nodes),
+        "--ticks",
+        str(ticks),
+        "--shrink",
+        "--json",
+    ]
+    if chaos:
+        cmd.append("--chaos")
+    if bug is not None:
+        cmd.extend(["--inject-bug", bug])
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode not in (0, 1):
+        raise SimRaftError(
+            proc.stderr.strip() or "simraft-sim execution error",
+            exit_code=proc.returncode,
+        )
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        raise SimRaftError(
+            proc.stderr.strip() or "simraft-sim produced no output",
+            exit_code=proc.returncode or 1,
+        )
+    data = json.loads(lines[0])
+    report = _parse_seed_report(lines[0])
+    shrunk = data.get("shrunk")
+    if shrunk is None:
+        return None
+    return ShrinkSummary(
+        seed=report.seed,
+        report=report,
+        original_ticks=int(shrunk["original_ticks"]),
+        minimal_ticks=int(shrunk["minimal_ticks"]),
+        minimal_faults=tuple(str(f) for f in shrunk.get("minimal_faults", ())),
+        original_partitions=int(shrunk["original_partitions"]),
+        minimal_partitions=int(shrunk["minimal_partitions"]),
+        trials=int(shrunk["trials"]),
+    )

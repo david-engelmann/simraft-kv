@@ -75,7 +75,7 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                 --server)
                     idx=$((idx + 1))
                     ;;
-                put|get|delete|status|help)
+                put|get|delete|cas|status|help)
                     client_op="$word"
                     ;;
             esac
@@ -107,6 +107,14 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                 COMPREPLY=()
                 return 0
             fi
+            if [ "$client_op" = "cas" ]; then
+                if [ "$prev" = "--expected" ]; then
+                    COMPREPLY=()
+                    return 0
+                fi
+                COMPREPLY=( $(compgen -W "--expected --absent -h --help" -- "$cur") )
+                return 0
+            fi
             if [ "$client_op" = "status" ]; then
                 COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
                 return 0
@@ -120,7 +128,7 @@ const BASH_COMPLETIONS: &str = r#"_simraft_node() {
                     COMPREPLY=( $(compgen -W "--server -h --help" -- "$cur") )
                     ;;
                 *)
-                    COMPREPLY=( $(compgen -W "put get delete status help --server -h --help" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "put get delete cas status help --server -h --help" -- "$cur") )
                     ;;
             esac
             return 0
@@ -147,6 +155,7 @@ _simraft_node_client() {
         'put:Store a value under a key'
         'get:Fetch the value under a key'
         'delete:Remove a key'
+        'cas:Atomically compare-and-swap a key'
         'status:Inspect live node Raft state (--json)'
         'help:Print help for a client subcommand'
     )
@@ -162,6 +171,12 @@ _simraft_node_client() {
             ;;
         args)
             case "${line[1]}" in
+                cas)
+                    _arguments \
+                        '--expected=[Expected current value]:expected:' \
+                        '--absent[Require the key to be absent]' \
+                        '(-h --help)'{-h,--help}'[Print help]'
+                    ;;
                 status)
                     _arguments \
                         '--json[Emit raw status JSON]' \
@@ -243,12 +258,15 @@ complete -c simraft-node -n "__fish_seen_subcommand_from serve" -s h -l help -d 
 
 complete -c simraft-node -n "__fish_seen_subcommand_from client" -l server -r -d "Cluster member socket address (--server)"
 complete -c simraft-node -n "__fish_seen_subcommand_from client" -s h -l help -d "Print help"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "put" -d "Store a value under a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "get" -d "Fetch the value under a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "delete" -d "Remove a key"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "status" -d "Inspect live node Raft state"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "put" -d "Store a value under a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "get" -d "Fetch the value under a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "delete" -d "Remove a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "cas" -d "Atomically compare-and-swap a key"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and __fish_seen_subcommand_from cas" -l expected -r -d "Expected current value (--expected)"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and __fish_seen_subcommand_from cas" -l absent -d "Require the key to be absent (--absent)"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "status" -d "Inspect live node Raft state"
 complete -c simraft-node -n "__fish_seen_subcommand_from client; and __fish_seen_subcommand_from status" -l json -d "Emit raw status JSON (--json)"
-complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete status help" -a "help" -d "Print help"
+complete -c simraft-node -n "__fish_seen_subcommand_from client; and not __fish_seen_subcommand_from put get delete cas status help" -a "help" -d "Print help"
 
 complete -c simraft-node -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell" -d "Target shell"
 complete -c simraft-node -n "__fish_seen_subcommand_from completions" -s h -l help -d "Print help"
@@ -283,20 +301,24 @@ Register-ArgumentCompleter -Native -CommandName 'simraft-node' -ScriptBlock {
         }
         'client' {
             $hasOp = $false
+            $isCas = $false
             $isStatus = $false
             foreach ($t in $tokens) {
-                if ($t -in @('put', 'get', 'delete', 'status', 'help')) {
+                if ($t -in @('put', 'get', 'delete', 'cas', 'status', 'help')) {
                     $hasOp = $true
+                    if ($t -eq 'cas') { $isCas = $true }
                     if ($t -eq 'status') { $isStatus = $true }
                     break
                 }
             }
-            if ($isStatus) {
+            if ($isCas) {
+                @('--expected', '--absent', '-h', '--help')
+            } elseif ($isStatus) {
                 @('--json', '-h', '--help')
             } elseif ($hasOp) {
                 @('-h', '--help')
             } else {
-                @('--server', 'put', 'get', 'delete', 'status', 'help', '-h', '--help')
+                @('--server', 'put', 'get', 'delete', 'cas', 'status', 'help', '-h', '--help')
             }
         }
         'completions' {

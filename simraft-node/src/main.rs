@@ -22,8 +22,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use simraft_core::NodeId;
 use simraft_node::{
-    ClientOp, MemberConfig, NodeConfig, Shell, completions_script, query_status, run_client,
-    run_node,
+    Client, ClientOp, MemberConfig, NodeConfig, Shell, completions_script, query_status,
+    run_client, run_node,
 };
 
 #[derive(Parser)]
@@ -98,6 +98,19 @@ enum ClientCommand {
     Delete {
         /// The key.
         key: String,
+    },
+    /// Atomically replace a key's value if its precondition holds (exit 0 swapped, 1 mismatch).
+    Cas {
+        /// The key.
+        key: String,
+        /// The replacement value.
+        value: String,
+        /// Expected current value required for the swap to succeed.
+        #[arg(long, value_name = "VAL", conflicts_with = "absent")]
+        expected: Option<String>,
+        /// Require the key to be absent before setting `value`.
+        #[arg(long)]
+        absent: bool,
     },
     /// Inspect the contacted node's live Raft state without redirecting.
     Status {
@@ -184,6 +197,38 @@ fn client(args: ClientArgs) -> ExitCode {
             }
         };
     }
+    if let ClientCommand::Cas {
+        key,
+        value,
+        expected,
+        absent,
+    } = args.op
+    {
+        if expected.is_none() && !absent {
+            eprintln!("simraft-node: cas requires either --expected <VAL> or --absent");
+            return ExitCode::from(2);
+        }
+        let expected_bytes = if absent {
+            None
+        } else {
+            expected.map(String::into_bytes)
+        };
+        let mut c = Client::new(args.server);
+        return match c.compare_and_swap(key.into_bytes(), expected_bytes, value.into_bytes()) {
+            Ok(true) => {
+                println!("ok");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                eprintln!("simraft-node: cas mismatch");
+                ExitCode::from(1)
+            }
+            Err(error) => {
+                eprintln!("simraft-node: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let is_get = matches!(args.op, ClientCommand::Get { .. });
     let op = match args.op {
         ClientCommand::Put { key, value } => ClientOp::Put {
@@ -196,7 +241,7 @@ fn client(args: ClientArgs) -> ExitCode {
         ClientCommand::Delete { key } => ClientOp::Delete {
             key: key.into_bytes(),
         },
-        ClientCommand::Status { .. } => ClientOp::Status,
+        ClientCommand::Cas { .. } | ClientCommand::Status { .. } => ClientOp::Status,
     };
     match run_client(args.server, &op) {
         Ok(Some(value)) => {
