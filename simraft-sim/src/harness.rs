@@ -547,7 +547,7 @@ impl<'a> Driver<'a> {
             && self
                 .nodes
                 .get_mut(&id)
-                .is_some_and(|s| s.disk.corrupt_snapshot())
+                .is_some_and(|s| s.disk.has_complete_log() && s.disk.corrupt_snapshot())
         {
             self.trace
                 .push(self.now, &format!("corrupt_snapshot {id} flipped=true"));
@@ -1656,6 +1656,27 @@ mod tests {
         assert!(
             report.passed(),
             "seed 1158 failed: oracle={:?}, verdict={:?}, completed={}, converged={}, leader_converged={}",
+            report.oracle_failure,
+            report.verdict,
+            report.completed,
+            report.converged,
+            report.leader_converged
+        );
+        assert_eq!(report.verdict, Verdict::Linearizable);
+    }
+
+    #[test]
+    fn chaos_seed_2744_preserves_linearizability_without_amnesia() {
+        let defaults = SimConfig::default();
+        let report = Harness::new(SimConfig {
+            seed: 2744,
+            faults: FaultConfig::chaos(2744, defaults.node_count, defaults.chaos_ticks),
+            ..defaults
+        })
+        .run();
+        assert!(
+            report.passed(),
+            "seed 2744 failed: oracle={:?}, verdict={:?}, completed={}, converged={}, leader_converged={}",
             report.oracle_failure,
             report.verdict,
             report.completed,

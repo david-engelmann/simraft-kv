@@ -508,6 +508,22 @@ impl SimDisk {
         *last ^= 0xFF;
         true
     }
+
+    /// Whether the durable log contains an unbroken, CRC-valid
+    /// sequence of records from index 1 through `self.durable_up_to()`.
+    ///
+    /// When true, rejecting a corrupt durable snapshot (`H-06`) and
+    /// replaying the whole durable log preserves every committed entry
+    /// the node ever acknowledged, staying within Raft's no-amnesia
+    /// durability model. When false (for example, after an
+    /// `InstallSnapshot` skipped earlier indexes), corrupting the only
+    /// copy of the snapshot would erase committed state on disk.
+    #[must_use]
+    pub fn has_complete_log(&self) -> bool {
+        let whole = self.restore_whole_log();
+        whole.torn.is_none()
+            && u64::try_from(whole.entries.len()).is_ok_and(|count| count >= self.durable_up_to().0)
+    }
 }
 
 #[cfg(test)]
@@ -759,5 +775,25 @@ mod tests {
         assert_eq!(after_snap.entries.len(), 1);
         assert_eq!(after_snap.entries[0].term, Term(2));
         assert_eq!(disk.durable_up_to(), LogIndex(4));
+    }
+
+    #[test]
+    fn has_complete_log_distinguishes_contiguous_log_from_snapshot_gap() {
+        let mut contiguous = SimDisk::new();
+        let entries: Vec<LogEntry> = (0..6).map(|_| entry(1)).collect();
+        contiguous.write_entries(LogIndex(1), &entries);
+        contiguous.fsync_entries();
+        assert!(contiguous.has_complete_log());
+        contiguous.write_snapshot(meta(4), vec![1, 2, 3]);
+        contiguous.fsync_snapshot();
+        assert!(contiguous.has_complete_log());
+
+        let mut gapped = SimDisk::new();
+        let short: Vec<LogEntry> = (0..4).map(|_| entry(1)).collect();
+        gapped.write_entries(LogIndex(1), &short);
+        gapped.fsync_entries();
+        gapped.write_snapshot(meta(6), vec![9]);
+        gapped.fsync_snapshot();
+        assert!(!gapped.has_complete_log());
     }
 }
