@@ -39,6 +39,7 @@
 #![warn(missing_docs)]
 
 pub mod action;
+pub(crate) mod checkpoint;
 pub mod config;
 pub mod error;
 pub mod event;
@@ -51,7 +52,7 @@ pub mod snapshot;
 
 pub use action::{Action, ClientResult, ConfigResult};
 pub use config::{BugProfile, Config};
-pub use error::{ConfigError, ProtocolError, SnapshotError};
+pub use error::{CheckpointError, ConfigError, ProtocolError, SnapshotError};
 pub use event::{Event, HardState, PersistKind};
 pub use ids::{ClientId, LogIndex, NodeId, Term, Tick};
 pub use log::{EntryKind, Log, LogEntry};

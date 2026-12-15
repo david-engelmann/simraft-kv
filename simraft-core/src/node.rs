@@ -14,7 +14,7 @@
 
 use crate::action::{Action, ClientResult, ConfigResult};
 use crate::config::{BugProfile, Config};
-use crate::error::{ConfigError, ProtocolError};
+use crate::error::{CheckpointError, ConfigError, ProtocolError};
 use crate::event::{Event, PersistKind};
 use crate::ids::{ClientId, LogIndex, NodeId, Term, Tick};
 use crate::log::{EntryKind, Log, LogEntry};
@@ -39,7 +39,7 @@ pub enum Role {
 }
 
 /// Per-peer replication progress, held by a leader.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Progress {
     /// The index of the next entry to send this peer.
     pub next_index: LogIndex,
@@ -90,7 +90,7 @@ pub struct NodeStats {
 
 /// An action held back until the durable writes it depends on have been
 /// acknowledged (invariant T-02).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingAction {
     /// The hard-state persist generation that must be acknowledged.
     pub need_hard_gen: u64,
@@ -109,7 +109,7 @@ pub(crate) struct PendingAction {
 /// into it, the followers that have echoed its round token, and the
 /// first current-term index that must be committed before any request
 /// in the batch may be released (docs/ARCHITECTURE.md section 8).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadBatch {
     /// The round token carried on heartbeats for this batch.
     pub round: u64,
@@ -122,7 +122,7 @@ pub(crate) struct ReadBatch {
 }
 
 /// One Raft node.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub(crate) id: NodeId,
     pub(crate) config: Config,
@@ -222,6 +222,35 @@ impl Node {
         };
         node.reset_election_deadline();
         Ok(node)
+    }
+
+    /// Encode this node's complete in-memory consensus state into canonical
+    /// `"SRNC"` v1 bytes for external state-space explorers and deterministic
+    /// tree-checkpointing harnesses.
+    ///
+    /// Note that this is a full-node runtime checkpoint (term, vote, deadlines,
+    /// replicated log, queues, progress, and durable watermarks), distinct from
+    /// Raft log-compaction state-machine snapshots. Calling
+    /// [`Node::restore_state`] on the returned bytes produces an identical
+    /// [`Node`] whose future transitions and checkpoints match bit for bit.
+    #[must_use]
+    pub fn snapshot_state(&self) -> Vec<u8> {
+        crate::checkpoint::encode_node(self)
+    }
+
+    /// Restore a [`Node`] from canonical `"SRNC"` v1 checkpoint bytes produced
+    /// by [`Node::snapshot_state`].
+    ///
+    /// Validates framing magic, version, reserved header bits, trailing CRC32C
+    /// checksum, canonical ordering of sets/maps, bounded lengths, and core
+    /// Raft state invariants before returning the restored node.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CheckpointError`] if the bytes are malformed, fail checksum
+    /// verification, violate canonical ordering, or break core node invariants.
+    pub fn restore_state(bytes: &[u8]) -> Result<Self, CheckpointError> {
+        crate::checkpoint::decode_node(bytes)
     }
 
     /// This node's id.

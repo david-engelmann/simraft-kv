@@ -1,7 +1,7 @@
 # simraft-kv Invariants and Traceability Matrix
 
 This document is the normative list of formal invariants for
-`simraft-kv` at `v0.3.0` across all five workspace crates
+`simraft-kv` at `v1.0.0` across all five workspace crates
 (`simraft-core`, `simraft-wire`, `simraft-kv`, `simraft-node`, and
 `simraft-sim`). Every invariant occupies one row and names the exact
 property test, simulator oracle, scenario test, tamper test, or
@@ -99,6 +99,7 @@ integration (`INT`), and diagnostics (`ERR` and `DIA`).
 | D-01 | Cross-process seed determinism (DET): two separate OS process invocations of `simraft-sim` with the same seed emit byte-identical traces and domain-separated state and log digests. | Test `simraft-sim/tests/determinism_cross_process.rs` and `simraft-sim/tests/cli_contract.rs::chaos_flag_runs_and_replays_deterministically`. | M4, v0.1.0 |
 | D-02 | No hidden nondeterminism (DET): `simraft-core`, `simraft-kv`, `simraft-wire`, and `simraft-sim` contain no `HashMap`, `HashSet`, `SystemTime`, `Instant::now`, `thread_rng`, or `OsRng` outside comments. | CI guard in `.github/workflows/ci.yml` plus source-scan and gate-blindness tests `simraft-sim/tests/determinism_guard.rs::deterministic_crates_contain_no_forbidden_nondeterminism_identifiers` and `::determinism_guard_catches_planted_violations_including_braced_imports`. | M1, v0.1.0 |
 | D-03 | Seed visibility and replay (DET): every simulator run prints its active seed on its first output line and replays deterministically from that seed. | CLI contract tests `simraft-sim/tests/cli_contract.rs::seed_is_printed_and_replays_failure_free` and `::chaos_flag_runs_and_replays_deterministically`; payload byte stability in `simraft-kv/tests/command_codec.rs`. | M4, v0.1.0 |
+| D-04 | Whole-node checkpoint round-trip (DET): `Node::snapshot_state` and `Node::restore_state` (`"SRNC"` v1) form a canonical byte bijection with CRC32C integrity, bounded allocation decoding, and identical post-restore tree branching. | Tests `simraft-core/tests/checkpoint.rs::round_trip_across_roles_and_inflight_state`, `::tree_branching_determinism_and_divergence`, `::corruption_and_bounds_checks`, and fuzz target `fuzz/fuzz_targets/node_checkpoint.rs`. | v1.0.0 |
 
 ## 8. Latency, resource, and diagnostic bounds
 

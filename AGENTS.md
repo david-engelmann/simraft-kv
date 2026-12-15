@@ -66,7 +66,8 @@ Reuse a single `SimRaftClient` instance across sequential operations: it reuses 
 
 1. **Durability watermarks are mandatory (`T-02`, `R-06`)**: `Node` withholds vote grants, append acknowledgments, held leader replication sends, single-voter commits, and `ReadIndex` releases until your driver persists `Action::PersistHardState` / `Action::PersistEntries` and steps back `Event::Persisted { kind, up_to_index }`.
 2. **Reads are clock-free (`R-01..R-04`)**: issue `Event::ReadIndex { request_id, key }` and serve the read from your state machine only when `Action::ReadReady { request_id, key, read_index }` arrives and your applied index has reached `read_index`.
-3. **Reference implementation**: read [`simraft-core/examples/embed.rs`](simraft-core/examples/embed.rs) (`cargo run -p simraft-core --example embed --locked`) before writing a custom driver.
+3. **Tree checkpointing (`D-04`)**: call `node.snapshot_state() -> Vec<u8>` and `Node::restore_state(&bytes) -> Result<Node, CheckpointError>` (`"SRNC"` v1) to branch or replay full in-memory consensus state inside external state-space explorers.
+4. **Reference implementation**: read [`simraft-core/examples/embed.rs`](simraft-core/examples/embed.rs) (`cargo run -p simraft-core --example embed --locked`) before writing a custom driver.
 
 ## 3. Repository invariants for code and docs edits
 
