@@ -24,7 +24,7 @@ pub struct SnapshotMeta {
 /// A follower's partially received snapshot. Chunks are accepted only
 /// at the exact buffered length (invariant N-02); a chunk carrying a
 /// different identity replaces this buffer wholesale.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IncomingSnapshot {
     /// The identity of the snapshot being received.
     pub meta: SnapshotMeta,
@@ -51,7 +51,7 @@ impl IncomingSnapshot {
 /// leader for relay to followers whose next index has fallen to or
 /// below the snapshot base (invariant N-01), and by any node for its
 /// own log compaction once the driver persists it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoadedSnapshot {
     /// The identity of the loaded snapshot.
     pub meta: SnapshotMeta,

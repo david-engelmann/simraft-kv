@@ -224,7 +224,7 @@ All wire and disk records use fixed little-endian headers, a `16 MiB` defensive 
 
 | Crate | External runtime deps | Role |
 | --- | --- | --- |
-| [`simraft-core`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-core/README.md) | None (`std` only) | Sans-I/O Raft state machine (`Node::step`), Pre-Vote, `ReadIndex`, chunked snapshots, and single-server config changes. |
+| [`simraft-core`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-core/README.md) | None (`std` only) | Sans-I/O Raft state machine (`Node::step`), Pre-Vote, `ReadIndex`, chunked snapshots, single-server config changes, and `"SRNC"` v1 tree checkpointing (`Node::snapshot_state` / `restore_state`). |
 | [`simraft-kv`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-kv/README.md) | None (`std` only) | Deterministic `BTreeMap` state machine, LRU `(ClientId, seq)` session table, and SHA-256 `"SRSN"` snapshot codec. |
 | [`simraft-wire`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-wire/README.md) | `crc32fast` | 36-byte `"SRKV"` peer message frame, log entry, and cluster config codec with IEEE CRC-32 checksums. |
 | [`simraft-node`](https://github.com/david-engelmann/simraft-kv/blob/main/simraft-node/README.md) | `clap`, `crc32fast` | Durable `"SRHS"` / `"SRLG"` / `"SRSS"` `FileStore`, TCP peer & client daemon, and `client` / `completions` CLI. |

@@ -260,3 +260,102 @@ impl fmt::Display for SnapshotError {
 }
 
 impl std::error::Error for SnapshotError {}
+
+/// Whole-node binary checkpoint encoding/decoding failure (`"SRNC"` v1).
+///
+/// Returned by [`crate::Node::restore_state`]. Every variant names the
+/// structural, integrity, or domain reason the checkpoint bytes were
+/// rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointError {
+    /// Leading magic bytes did not equal `b"SRNC"`.
+    BadMagic,
+    /// Format version is not supported by this decoder.
+    UnsupportedVersion {
+        /// The unsupported version read from the header.
+        found: u16,
+    },
+    /// Reserved header bytes were non-zero.
+    NonZeroReserved {
+        /// The non-zero reserved field read from the header.
+        reserved: u16,
+    },
+    /// Checkpoint ended unexpectedly before the expected section completed.
+    Truncated,
+    /// Extra unread bytes remained between the body end and checksum trailer.
+    TrailingBytes {
+        /// Number of unexpected trailing bytes before the trailer.
+        remaining: usize,
+    },
+    /// Castagnoli CRC32C trailer did not match the computed payload checksum.
+    ChecksumMismatch {
+        /// Checksum carried in the 4-byte trailer.
+        expected: u32,
+        /// Checksum computed over all preceding bytes.
+        actual: u32,
+    },
+    /// An enum discriminant or boolean tag byte held an unknown value.
+    InvalidTag {
+        /// Field name carrying the invalid tag.
+        field: &'static str,
+        /// Raw byte value encountered.
+        value: u8,
+    },
+    /// A collection length prefix exceeded remaining payload bounds or platform width.
+    LengthLimitExceeded {
+        /// Field name carrying the oversized length prefix.
+        field: &'static str,
+        /// Raw length value encountered.
+        len: u64,
+    },
+    /// Decoded checkpoint violated canonical ordering or Raft state invariants.
+    InvalidState {
+        /// Description of the violated invariant.
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for CheckpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic => write!(f, "node checkpoint has invalid magic bytes (expected SRNC)"),
+            Self::UnsupportedVersion { found } => {
+                write!(
+                    f,
+                    "unsupported node checkpoint version {found} (expected 1)"
+                )
+            }
+            Self::NonZeroReserved { reserved } => {
+                write!(
+                    f,
+                    "node checkpoint header reserved bits must be 0, got {reserved:#06x}"
+                )
+            }
+            Self::Truncated => write!(f, "node checkpoint is truncated"),
+            Self::TrailingBytes { remaining } => {
+                write!(
+                    f,
+                    "node checkpoint has {remaining} unexpected trailing bytes"
+                )
+            }
+            Self::ChecksumMismatch { expected, actual } => write!(
+                f,
+                "node checkpoint CRC32C mismatch: stored {expected:#010x}, computed {actual:#010x}"
+            ),
+            Self::InvalidTag { field, value } => {
+                write!(f, "node checkpoint invalid tag {value} for {field}")
+            }
+            Self::LengthLimitExceeded { field, len } => {
+                write!(
+                    f,
+                    "node checkpoint length {len} for {field} exceeds payload bounds"
+                )
+            }
+            Self::InvalidState { reason } => {
+                write!(f, "node checkpoint violates state invariant: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CheckpointError {}

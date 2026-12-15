@@ -93,7 +93,8 @@ solely in `[dev-dependencies]`. Every crate root carries
 | --- | --- |
 | `config` | `Config` timing and capacity bounds and `Config::validate` |
 | `ids` | `NodeId`, `ClientId`, `Term`, `LogIndex`, and `Tick` types |
-| `error` | `ConfigError`, `ProtocolError`, and `SnapshotError` with full diagnostic fields |
+| `error` | `ConfigError`, `ProtocolError`, `SnapshotError`, and `CheckpointError` with full diagnostic fields |
+| `checkpoint` | Canonical `"SRNC"` v1 binary encoder/decoder (`Node::snapshot_state` / `Node::restore_state`) |
 | `message` | Structured Raft RPC request and response types (`Message`) |
 | `event` | `Event` and `PersistKind` inputs to `Node::step` |
 | `action` | `Action`, `ClientResult`, and `ConfigResult` outputs |
@@ -329,6 +330,14 @@ key-value pairs, ascending client session entries, and a trailing
 ### 7.6 Client protocol (`"SRCL"` v1)
 
 Client connections open with a `u32` little-endian length prefix followed by `"SRCL"`, version `u16 = 1`, `op: u8`, `client_id: u64`, `seq: u64`, `key_len: u32`, `key`, and for `Put` a `value_len: u32` and `value`. Operations `1` (`Put`), `2` (`Get`), and `3` (`Delete`) route through Raft (with followers returning `Redirect(leader_addr)`). Operation `4` (`Status`, with `key_len = 0`) queries the contacted member's live `Node::stats` directly without redirecting so tooling and live drills can inspect followers and leaders independently (`A-10`).
+
+### 7.7 Whole-node checkpoint (`"SRNC"` v1)
+
+`Node::snapshot_state` encodes the entire in-memory `Node` consensus state into canonical `"SRNC"` v1 bytes for external state-space explorers and deterministic tree-checkpointing harnesses (distinct from Raft log-compaction snapshots):
+
+1. Fixed 8-byte header: `"SRNC"`, `version: u16 = 1`, `reserved: u16 = 0` (must be zero on decode).
+2. Deterministic little-endian body: node identity, `Config`, `ConfigState`, initial/base `ClusterConfig`, pending config/install state, PRNG `seed`, `Role`, hard state, compacted `Log`, commit/apply cursors, election/heartbeat deadlines, vote sets, leader `Progress`, pending persist-gated `Action` queue, `ReadIndex` round state, client dedup maps, partial/loaded snapshot buffers, and durability watermarks, with strictly ascending `BTreeSet`/`BTreeMap` keys and bounded allocation guards.
+3. Trailing 4-byte Castagnoli CRC32C checksum over header plus body (`D-04`).
 
 ## 8. Clock-free linearizable reads (`ReadIndex`)
 

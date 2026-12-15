@@ -39,3 +39,10 @@ path = "fuzz_targets/client_protocol.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "node_checkpoint"
+path = "fuzz_targets/node_checkpoint.rs"
+test = false
+doc = false
+bench = false

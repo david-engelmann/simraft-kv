@@ -4,6 +4,17 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [1.0.0] - 2026-12-15
+
+### Added
+
+- Deterministic whole-node binary checkpointing (`"SRNC"` v1) via `Node::snapshot_state(&self) -> Vec<u8>` and `Node::restore_state(bytes: &[u8]) -> Result<Node, CheckpointError>` (`D-04`), deriving `Clone, PartialEq, Eq` on `Node` and all internal protocol state so `simraft-core` plugs directly into external state-space explorers and tree-checkpointing harnesses with zero external dependencies.
+- Added `node_checkpoint` fuzz target and initial valid `"SRNC"` v1 seed corpus (`fuzz/fuzz_targets/node_checkpoint.rs`), round-trip and divergence branching tests (`simraft-core/tests/checkpoint.rs`), and schema documentation (`docs/ARCHITECTURE.md` section 7.7).
+
+### Changed
+
+- Stabilized public APIs across `simraft-core`, `simraft-kv`, `simraft-wire`, `simraft-node`, `simraft-sim`, and the `simraft_kv` Python SDK at `1.0.0`.
+
 ## [0.4.1] - 2026-12-10
 
 ### Fixed

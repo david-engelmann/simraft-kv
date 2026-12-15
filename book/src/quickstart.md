@@ -114,7 +114,7 @@ Add `simraft-core` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-simraft-core = "0.4.1"
+simraft-core = "1.0.0"
 ```
 
 Your runtime owns sockets, files, and timers while `Node::step` computes pure consensus transitions:

@@ -67,6 +67,20 @@ impl Log {
         Self::default()
     }
 
+    /// Reconstruct a log directly from validated checkpoint parts.
+    #[must_use]
+    pub(crate) const fn from_parts(
+        base_index: LogIndex,
+        base_term: Term,
+        entries: Vec<LogEntry>,
+    ) -> Self {
+        Self {
+            base_index,
+            base_term,
+            entries,
+        }
+    }
+
     /// The index of the snapshot base (0 before any snapshot is installed).
     #[must_use]
     pub const fn base_index(&self) -> LogIndex {
