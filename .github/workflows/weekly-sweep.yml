@@ -41,9 +41,11 @@ jobs:
           step=100
           end=$(( ${{ matrix.base }} + 10000 ))
           for (( base=${{ matrix.base }}; base<end; base+=step )); do
+            echo "sweep batch in flight: base $base seeds $base..$((base+step-1)) profile chaos"
             SIM_SEED=$base ./target/release/simraft-sim \
               --seed "$base" --seeds "$step" --chaos --json > "sweep-$base.json"
             head -1 "sweep-$base.json"
+            echo "sweep batch completed: base $base"
           done
 
   scenario-sweep:
@@ -66,4 +68,6 @@ jobs:
             target/
           key: ${{ runner.os }}-scenario-sweep-1.100.0-${{ hashFiles('**/Cargo.lock') }}
       - name: Run the scenario seed sweep wide
-        run: SIM_SWEEP_WIDE=1 cargo test --release --locked -p simraft-sim --test scenario_seed_sweep
+        run: |
+          echo "scenario sweep in flight: test scenario_seed_sweep profile wide (SIM_SWEEP_WIDE=1)"
+          SIM_SWEEP_WIDE=1 cargo test --release --locked -p simraft-sim --test scenario_seed_sweep
