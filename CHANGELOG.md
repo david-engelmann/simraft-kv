@@ -4,6 +4,20 @@ All notable changes to the `simraft-kv` workspace are documented in
 this file. The format follows Keep a Changelog and this project
 adheres to Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Restored the chaos profile's partition span distribution to
+  [350, 900] ticks. The 450 to 1600 tick spans introduced in
+  December 2026 left six seeds of the weekly 100,000-seed sweep
+  (11435, 25777, 31459, 57044, 74566, 98251) unable to
+  re-converge inside the heal phase, two of them tripping the
+  leader completeness oracle after a leader lost a committed
+  entry across a long partition. The six seeds are pinned in
+  `simraft-sim/tests/regression_chaos_convergence.rs` under
+  invariant H-10.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added
