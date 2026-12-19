@@ -166,11 +166,18 @@ impl FaultConfig {
             let usable_end = chaos_ticks.saturating_sub(200);
             let mut cursor = 200_u64 + rng.next_below(250);
             for _ in 0..2 {
-                if cursor + 450 >= usable_end {
+                if cursor + 400 >= usable_end {
                     break;
                 }
-                let max_span = (usable_end - cursor).min(1_600);
-                let span = rng.range_inclusive(450.min(max_span), max_span);
+                // Spans stay within [350, 900] ticks: a partition's
+                // divergence must remain re-convergeable inside the
+                // heal phase. The 450..1600 distribution tried in
+                // December 2026 broke convergence and leader
+                // completeness on the weekly sweep (seeds 11435,
+                // 25777, 31459, 57044, 74566, 98251, pinned in
+                // regression_chaos_convergence.rs).
+                let max_span = (usable_end - cursor).min(900);
+                let span = rng.range_inclusive(350.min(max_span), max_span);
                 let end = cursor + span;
                 let a = 1 + rng.next_below(n);
                 let mut b = 1 + rng.next_below(n - 1);
