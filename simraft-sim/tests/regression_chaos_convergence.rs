@@ -31,35 +31,53 @@ fn chaos_report(seed: u64) -> simraft_sim::RunReport {
 #[test]
 fn seed_11435_converges_under_chaos() {
     let report = chaos_report(11435);
-    assert!(report.passed(), "seed 11435 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 11435 must converge under the chaos profile"
+    );
 }
 
 #[test]
 fn seed_25777_converges_under_chaos() {
     let report = chaos_report(25777);
-    assert!(report.passed(), "seed 25777 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 25777 must converge under the chaos profile"
+    );
 }
 
 #[test]
 fn seed_31459_converges_under_chaos() {
     let report = chaos_report(31459);
-    assert!(report.passed(), "seed 31459 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 31459 must converge under the chaos profile"
+    );
 }
 
 #[test]
 fn seed_57044_converges_under_chaos() {
     let report = chaos_report(57044);
-    assert!(report.passed(), "seed 57044 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 57044 must converge under the chaos profile"
+    );
 }
 
 #[test]
 fn seed_74566_converges_under_chaos() {
     let report = chaos_report(74566);
-    assert!(report.passed(), "seed 74566 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 74566 must converge under the chaos profile"
+    );
 }
 
 #[test]
 fn seed_98251_converges_under_chaos() {
     let report = chaos_report(98251);
-    assert!(report.passed(), "seed 98251 must converge under the chaos profile");
+    assert!(
+        report.passed(),
+        "seed 98251 must converge under the chaos profile"
+    );
 }
