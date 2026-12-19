@@ -133,6 +133,11 @@ fn split_record<'a>(domain: &[u8], bytes: &'a [u8]) -> Option<(&'a [u8], u32, u3
 /// Windows denies `File::open` on directory paths without backup
 /// semantics (`ERROR_ACCESS_DENIED`) and commits rename metadata via
 /// the filesystem journal, so directory sync is a no-op outside Unix.
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "the Unix body performs the directory fsync and can fail; the signature is shared across platforms and only the non-Unix body is empty"
+)]
 fn sync_parent_dir(dir: &Path) -> Result<(), NodeError> {
     #[cfg(unix)]
     {
