@@ -518,11 +518,43 @@ impl SimDisk {
     /// durability model. When false (for example, after an
     /// `InstallSnapshot` skipped earlier indexes), corrupting the only
     /// copy of the snapshot would erase committed state on disk.
+    ///
+    /// Completeness takes more than unbroken bytes: the byte log
+    /// must be the very history the durable snapshot summarizes.
+    /// A received `InstallSnapshot` supersedes the records under
+    /// its boundary without rewriting them, so after an install
+    /// the covered prefix can be a stale lineage the node no
+    /// longer holds. The boundary record's term is the witness
+    /// (the same test the core applies at install, invariant
+    /// N-04): when it differs from the snapshot's
+    /// `last_included_term`, a whole-log replay would resurrect
+    /// superseded entries, and the log does not count as complete
+    /// (invariant H-11; the 2026-12-21 sweep's seeds 10034 and
+    /// 91235, where a replayed stale entry tripped the state
+    /// machine safety oracle after a corrupted snapshot was
+    /// rejected on a node that had installed one).
     #[must_use]
     pub fn has_complete_log(&self) -> bool {
         let whole = self.restore_whole_log();
-        whole.torn.is_none()
-            && u64::try_from(whole.entries.len()).is_ok_and(|count| count >= self.durable_up_to().0)
+        if whole.torn.is_some()
+            || !u64::try_from(whole.entries.len())
+                .is_ok_and(|count| count >= self.durable_up_to().0)
+        {
+            return false;
+        }
+        if let Some((meta, _)) = &self.durable_snapshot {
+            let boundary = meta.last_included_index;
+            if boundary > LogIndex::ZERO {
+                let position = usize::try_from(boundary.0 - 1).unwrap_or(usize::MAX);
+                let Some(record) = whole.entries.get(position) else {
+                    return false;
+                };
+                if record.term != meta.last_included_term {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -626,6 +658,46 @@ mod tests {
             config: simraft_core::ClusterConfig::new([simraft_core::NodeId(1)], [])
                 .expect("one voter validates"),
         }
+    }
+
+    #[test]
+    fn a_snapshot_from_another_lineage_makes_the_log_incomplete() {
+        let mut disk = SimDisk::new();
+        let entries: Vec<LogEntry> = (0..4).map(|_| entry(1)).collect();
+        disk.write_entries(LogIndex(1), &entries);
+        disk.fsync_entries();
+        // A received install whose boundary term belongs to a
+        // different lineage than the records under it: the bytes
+        // are whole, but they are not the history the snapshot
+        // summarizes, so the log is not complete (H-11).
+        let received = SnapshotMeta {
+            last_included_index: LogIndex(4),
+            last_included_term: Term(2),
+            config: simraft_core::ClusterConfig::new([simraft_core::NodeId(1)], [])
+                .expect("one voter validates"),
+        };
+        disk.write_snapshot(received, vec![9]);
+        disk.fsync_snapshot();
+        assert!(disk.restore_whole_log().torn.is_none());
+        assert!(!disk.has_complete_log());
+    }
+
+    #[test]
+    fn an_own_lineage_snapshot_keeps_the_log_complete() {
+        let mut disk = SimDisk::new();
+        let terms = [1_u64, 1, 2, 2];
+        let entries: Vec<LogEntry> = terms.iter().map(|&term| entry(term)).collect();
+        disk.write_entries(LogIndex(1), &entries);
+        disk.fsync_entries();
+        let own = SnapshotMeta {
+            last_included_index: LogIndex(4),
+            last_included_term: Term(2),
+            config: simraft_core::ClusterConfig::new([simraft_core::NodeId(1)], [])
+                .expect("one voter validates"),
+        };
+        disk.write_snapshot(own, vec![9]);
+        disk.fsync_snapshot();
+        assert!(disk.has_complete_log());
     }
 
     #[test]
