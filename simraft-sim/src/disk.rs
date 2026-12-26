@@ -300,11 +300,9 @@ impl SimDisk {
                 // own compaction snapshot always matches its
                 // boundary record, so the mark is specific to
                 // received installs that replaced the entry.
-                if let Some((offset, record_len)) =
-                    record_span(&self.durable_log, boundary)
-                {
-                    let body = &self.durable_log
-                        [offset + HEADER_LEN..offset + record_len - CRC_LEN];
+                if let Some((offset, record_len)) = record_span(&self.durable_log, boundary) {
+                    let body =
+                        &self.durable_log[offset + HEADER_LEN..offset + record_len - CRC_LEN];
                     if let Ok(entry) = decode_entry_bytes(body)
                         && entry.term != snapshot.0.last_included_term
                     {
