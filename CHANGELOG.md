@@ -17,6 +17,22 @@ adheres to Semantic Versioning.
   entry across a long partition. The six seeds are pinned in
   `simraft-sim/tests/regression_chaos_convergence.rs` under
   invariant H-10.
+- Bound the chaos profile's crash-time snapshot corruption to
+  snapshots whose durable byte log is the very history the
+  snapshot summarizes. After a node installed a snapshot from
+  its leader, the records under the boundary stayed on disk in
+  their superseded form; when a later crash corrupted the
+  node's snapshot and the boot rejected it, the whole-log
+  replay resurrected a superseded entry, which the node
+  applied under a later leader and tripped the state machine
+  safety oracle on seeds 10034 and 91235 of the 2026-12-21
+  weekly sweep (seed 54726 failed to converge in the same
+  run). The disk now marks a covered prefix superseded when
+  a snapshot made durable over it replaced the entry at its
+  boundary, and `SimDisk::has_complete_log` never counts a
+  marked log complete, under invariant H-11. The three seeds
+  are pinned in
+  `simraft-sim/tests/regression_chaos_convergence.rs`.
 
 ## [1.0.0] - 2026-12-15
 
