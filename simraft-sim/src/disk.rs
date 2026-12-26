@@ -85,6 +85,7 @@ pub struct SimDisk {
     volatile_entries: Vec<LogEntry>,
     durable_snapshot: Option<(SnapshotMeta, Vec<u8>)>,
     volatile_snapshot: Option<(SnapshotMeta, Vec<u8>)>,
+    prefix_superseded: bool,
 }
 
 /// Encode one durable log record (section 7.3) for `entry` at
@@ -287,6 +288,29 @@ impl SimDisk {
         if let Some(snapshot) = self.volatile_snapshot.take() {
             let boundary = snapshot.0.last_included_index;
             if boundary > self.log_base {
+                // The install witness (invariant H-11): when a
+                // snapshot advances the base over records already
+                // on disk and the record at its boundary is not
+                // the entry the snapshot summarizes (its term
+                // differs), the covered prefix is a superseded
+                // lineage the node no longer holds. The bytes
+                // stay on disk, but a whole-log replay after a
+                // later snapshot rejection would resurrect them,
+                // so the log no longer counts as complete. An
+                // own compaction snapshot always matches its
+                // boundary record, so the mark is specific to
+                // received installs that replaced the entry.
+                if let Some((offset, record_len)) =
+                    record_span(&self.durable_log, boundary)
+                {
+                    let body = &self.durable_log
+                        [offset + HEADER_LEN..offset + record_len - CRC_LEN];
+                    if let Ok(entry) = decode_entry_bytes(body)
+                        && entry.term != snapshot.0.last_included_term
+                    {
+                        self.prefix_superseded = true;
+                    }
+                }
                 let drop = usize::try_from(boundary.0 - self.log_base.0).unwrap_or(usize::MAX);
                 let drained = drop.min(self.volatile_entries.len());
                 self.volatile_entries.drain(..drained);
@@ -520,41 +544,24 @@ impl SimDisk {
     /// copy of the snapshot would erase committed state on disk.
     ///
     /// Completeness takes more than unbroken bytes: the byte log
-    /// must be the very history the durable snapshot summarizes.
-    /// A received `InstallSnapshot` supersedes the records under
-    /// its boundary without rewriting them, so after an install
-    /// the covered prefix can be a stale lineage the node no
-    /// longer holds. The boundary record's term is the witness
-    /// (the same test the core applies at install, invariant
-    /// N-04): when it differs from the snapshot's
-    /// `last_included_term`, a whole-log replay would resurrect
-    /// superseded entries, and the log does not count as complete
-    /// (invariant H-11; the 2026-12-21 sweep's seeds 10034 and
-    /// 91235, where a replayed stale entry tripped the state
-    /// machine safety oracle after a corrupted snapshot was
-    /// rejected on a node that had installed one).
+    /// must be the very history the node now holds. A received
+    /// `InstallSnapshot` supersedes the records under its
+    /// boundary without rewriting them, and the disk marks that
+    /// supersession when the snapshot is made durable (the
+    /// install witness in `fsync_snapshot`, invariant H-11).
+    /// Once marked, a whole-log replay after a snapshot
+    /// rejection would resurrect the superseded lineage, so the
+    /// log does not count as complete. The 2026-12-21 sweep's
+    /// seeds 10034 and 91235 are the failure this bound exists
+    /// for: a replayed pre-install entry, applied under a later
+    /// leader whose log agreed above the divergence, tripped
+    /// the state machine safety oracle.
     #[must_use]
     pub fn has_complete_log(&self) -> bool {
         let whole = self.restore_whole_log();
-        if whole.torn.is_some()
-            || !u64::try_from(whole.entries.len())
-                .is_ok_and(|count| count >= self.durable_up_to().0)
-        {
-            return false;
-        }
-        if let Some((meta, _)) = &self.durable_snapshot {
-            let boundary = meta.last_included_index;
-            if boundary > LogIndex::ZERO {
-                let position = usize::try_from(boundary.0 - 1).unwrap_or(usize::MAX);
-                let Some(record) = whole.entries.get(position) else {
-                    return false;
-                };
-                if record.term != meta.last_included_term {
-                    return false;
-                }
-            }
-        }
-        true
+        !self.prefix_superseded
+            && whole.torn.is_none()
+            && u64::try_from(whole.entries.len()).is_ok_and(|count| count >= self.durable_up_to().0)
     }
 }
 

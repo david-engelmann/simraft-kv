@@ -27,10 +27,12 @@ adheres to Semantic Versioning.
   applied under a later leader and tripped the state machine
   safety oracle on seeds 10034 and 91235 of the 2026-12-21
   weekly sweep (seed 54726 failed to converge in the same
-  run). `SimDisk::has_complete_log` now also requires the
-  record at the snapshot boundary to carry the snapshot's
-  term, under invariant H-11, and the three seeds are pinned
-  in `simraft-sim/tests/regression_chaos_convergence.rs`.
+  run). The disk now marks a covered prefix superseded when
+  a snapshot made durable over it replaced the entry at its
+  boundary, and `SimDisk::has_complete_log` never counts a
+  marked log complete, under invariant H-11. The three seeds
+  are pinned in
+  `simraft-sim/tests/regression_chaos_convergence.rs`.
 
 ## [1.0.0] - 2026-12-15
 
